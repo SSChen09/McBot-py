@@ -1,4 +1,4 @@
-"""私聊 sethome / goto 传送流程测试（不连接服务器）。"""
+"""私聊 sethome / goto / delhome / listhome 传送流程测试（不连接服务器）。"""
 from __future__ import annotations
 
 import sys
@@ -9,7 +9,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from mcbot.teleport import HomeStore, TeleportService  # noqa: E402
+from mcbot.teleport import (  # noqa: E402
+    HomeStore,
+    TeleportService,
+    format_home_list,
+    parse_command,
+)
 
 
 class Recorder:
@@ -257,6 +262,166 @@ class TeleportServiceTest(unittest.TestCase):
         service.on_teleport("Bot", 1.0, 2.0, 3.0)
         self.assertEqual(recorder.commands, ["tpa Steve"])
         self.assertTrue(any("测试取消" in text for text in recorder.logs))
+
+    # ---- delhome / listhome ----
+
+    def test_parse_delhome_and_listhome(self) -> None:
+        self.assertEqual(parse_command("delhome 家"), ("delhome", "家"))
+        self.assertEqual(parse_command("/DELHOME  矿 洞 "), ("delhome", "矿 洞"))
+        self.assertEqual(parse_command("listhome"), ("listhome", ""))
+        self.assertEqual(parse_command("/listhome"), ("listhome", ""))
+        self.assertEqual(parse_command("delhome"), ("delhome", ""))
+        self.assertIsNone(parse_command("listhomes"))
+
+    def test_listhome_returns_saved_names_in_slot_order(self) -> None:
+        self.store.assign("Bot", "矿洞")
+        self.store.assign("Bot", "家")
+        self.store.assign("Bot", "农场")
+        recorder = Recorder()
+        service = self.make_service()
+        self.assertTrue(service.handle(
+            "Bot", "Steve", "listhome", ["Steve"],
+            recorder.send, recorder.reply, recorder.log))
+        self.assertEqual(recorder.commands, [])
+        self.assertEqual(len(recorder.replies), 1)
+        text = recorder.replies[0]
+        self.assertIn("3 个传送点", text)
+        self.assertLess(text.index("1. 矿洞"), text.index("2. 家"))
+        self.assertLess(text.index("2. 家"), text.index("3. 农场"))
+
+    def test_listhome_empty(self) -> None:
+        recorder = Recorder()
+        service = self.make_service()
+        service.handle(
+            "Bot", "Steve", "listhome", ["Steve"],
+            recorder.send, recorder.reply, recorder.log)
+        self.assertTrue(any("还没有保存任何传送点" in text for text in recorder.replies))
+        self.assertEqual(recorder.commands, [])
+
+    def test_listhome_ignores_cooldown(self) -> None:
+        recorder = Recorder()
+        service = self.make_service(cooldown=60.0)
+        for _ in range(3):
+            service.handle(
+                "Bot", "Steve", "listhome", ["Steve"],
+                recorder.send, recorder.reply, recorder.log)
+        self.assertEqual(len(recorder.replies), 3)
+
+    def test_listhome_only_sees_own_account(self) -> None:
+        self.store.assign("Bot", "家")
+        self.store.assign("Alt", "矿洞")
+        recorder = Recorder()
+        service = self.make_service()
+        service.handle(
+            "Alt", "Steve", "listhome", ["Steve"],
+            recorder.send, recorder.reply, recorder.log)
+        self.assertIn("1. 矿洞", recorder.replies[0])
+        self.assertNotIn("家", recorder.replies[0])
+
+    def test_delhome_removes_local_and_sends_server_command(self) -> None:
+        self.store.assign("Bot", "家")
+        self.store.assign("Bot", "矿洞")
+        recorder = Recorder()
+        service = self.make_service()
+        self.assertTrue(service.handle(
+            "Bot", "Steve", "delhome 家", ["Steve"],
+            recorder.send, recorder.reply, recorder.log))
+        self.assertEqual(recorder.commands, ["delhome 家"])
+        self.assertIsNone(self.store.slot_for("Bot", "家"))
+        self.assertEqual(self.store.slot_for("Bot", "矿洞"), 2)
+        text = recorder.replies[-1]
+        self.assertIn("已删除传送点「家」", text)
+        self.assertIn("2. 矿洞", text)
+        reopened = HomeStore(self.store.path)
+        self.assertEqual(reopened.snapshot("Bot"), {"矿洞": 2})
+
+    def test_delhome_unknown_name_lists_remaining(self) -> None:
+        self.store.assign("Bot", "家")
+        recorder = Recorder()
+        service = self.make_service()
+        service.handle(
+            "Bot", "Steve", "delhome 不存在", ["Steve"],
+            recorder.send, recorder.reply, recorder.log)
+        self.assertEqual(recorder.commands, [])
+        self.assertTrue(any("没有名为「不存在」" in text for text in recorder.replies))
+        self.assertIsNotNone(self.store.slot_for("Bot", "家"))
+
+    def test_delhome_without_name_shows_usage(self) -> None:
+        recorder = Recorder()
+        service = self.make_service()
+        service.handle(
+            "Bot", "Steve", "delhome", ["Steve"],
+            recorder.send, recorder.reply, recorder.log)
+        self.assertEqual(recorder.commands, [])
+        self.assertTrue(any("用法" in text for text in recorder.replies))
+
+    def test_delhome_is_case_insensitive(self) -> None:
+        self.store.assign("Bot", "Home")
+        recorder = Recorder()
+        service = self.make_service()
+        service.handle(
+            "Bot", "Steve", "delhome home", ["Steve"],
+            recorder.send, recorder.reply, recorder.log)
+        self.assertEqual(recorder.commands, ["delhome home"])
+        self.assertIsNone(self.store.slot_for("Bot", "HOME"))
+
+    def test_delhome_send_failure_keeps_record(self) -> None:
+        self.store.assign("Bot", "家")
+
+        class FailingRecorder(Recorder):
+            def send(self, command: str) -> None:
+                raise ConnectionError("未连接")
+
+        recorder = FailingRecorder()
+        service = self.make_service()
+        service.handle(
+            "Bot", "Steve", "delhome 家", ["Steve"],
+            recorder.send, recorder.reply, recorder.log)
+        self.assertIsNotNone(self.store.slot_for("Bot", "家"))
+        self.assertTrue(any("失败" in text for text in recorder.replies))
+        self.assertTrue(any("未连接" in text for text in recorder.logs))
+
+    def test_delhome_blocked_while_job_active(self) -> None:
+        self.store.assign("Bot", "家")
+        recorder = Recorder()
+        service = self.make_service(timeout_tpa=5.0)
+        service.handle(
+            "Bot", "Steve", "sethome 矿洞", ["Steve"],
+            recorder.send, recorder.reply, recorder.log)
+        service.handle(
+            "Bot", "Steve", "delhome 家", ["Steve"],
+            recorder.send, recorder.reply, recorder.log)
+        self.assertEqual(recorder.commands, ["tpa Steve"])
+        self.assertIsNotNone(self.store.slot_for("Bot", "家"))
+        self.assertTrue(any("还在进行中" in text for text in recorder.replies))
+
+    def test_delhome_non_master_ignored(self) -> None:
+        self.store.assign("Bot", "家")
+        recorder = Recorder()
+        service = self.make_service()
+        self.assertFalse(service.handle(
+            "Bot", "Alex", "delhome 家", ["Steve"],
+            recorder.send, recorder.reply, recorder.log))
+        self.assertEqual(recorder.commands, [])
+        self.assertIsNotNone(self.store.slot_for("Bot", "家"))
+
+    def test_home_store_remove(self) -> None:
+        self.assertEqual(self.store.assign("Bot", "家"), 1)
+        self.assertEqual(self.store.assign("Bot", "矿洞"), 2)
+        self.assertEqual(self.store.remove("BOT", "家"), 1)
+        self.assertIsNone(self.store.slot_for("Bot", "家"))
+        self.assertEqual(self.store.snapshot("Bot"), {"矿洞": 2})
+        self.assertIsNone(self.store.remove("Bot", "家"))
+        reopened = HomeStore(self.store.path)
+        self.assertEqual(reopened.snapshot("Bot"), {"矿洞": 2})
+
+    def test_format_home_list_limits_long_lists(self) -> None:
+        homes = {f"家{i}": i for i in range(1, 12)}
+        text = format_home_list(homes)
+        self.assertIn("已保存 11 个传送点", text)
+        self.assertIn("1. 家1", text)
+        self.assertNotIn("9. 家9", text)
+        self.assertIn("…等 11 个", text)
 
 
 if __name__ == "__main__":

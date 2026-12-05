@@ -77,10 +77,13 @@ const state = {
   lastTargetKey: "",
   keyDeadline: 0,
   keyTimer: null,
+  permanent: false,
+  permLoaded: false,
 };
 
 /* ------------------------------------------------------------------ 登录密钥 */
 function renderKeyTime() {
+  if (state.permanent) return;
   const left = Math.max(0, Math.round((state.keyDeadline - Date.now()) / 1000));
   const minutes = String(Math.floor(left / 60)).padStart(2, "0");
   const seconds = String(left % 60).padStart(2, "0");
@@ -92,6 +95,7 @@ function renderKeyTime() {
 }
 
 function setKeyExpiry(seconds) {
+  if (state.permanent) return;
   if (!seconds || seconds <= 0) {
     location.replace("/login");
     return;
@@ -101,11 +105,59 @@ function setKeyExpiry(seconds) {
   if (!state.keyTimer) state.keyTimer = setInterval(renderKeyTime, 1000);
 }
 
+function showPermanentKey() {
+  state.permanent = true;
+  if (state.keyTimer) {
+    clearInterval(state.keyTimer);
+    state.keyTimer = null;
+  }
+  $("#keyText").textContent = "永久";
+  $("#keyPill").classList.remove("warn");
+  const renew = $("#btnRenew");
+  renew.disabled = true;
+  renew.title = "当前为永久密钥，无需续约";
+}
+
 async function renewKey() {
+  if (state.permanent) {
+    toast("当前为永久密钥，无需续约", "ok");
+    return;
+  }
   try {
     const data = await post("/api/renew");
+    if (data.permanent) {
+      showPermanentKey();
+      toast("当前为永久密钥，无需续约", "ok");
+      return;
+    }
     setKeyExpiry(data.expires_in);
     toast(`已续约，密钥有效期还剩 ${Math.floor(data.expires_in / 60)} 分钟`, "ok");
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function savePermanentKey() {
+  const input = $("#permKey");
+  const key = input.value.trim();
+  if (!key) return toast("请先输入自定义永久密钥", "err");
+  try {
+    const data = await post("/api/web-key", { action: "set", key });
+    input.value = data.permanent || key;
+    state.permLoaded = true;
+    toast("永久密钥已保存，永不过期", "ok");
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function clearPermanentKey() {
+  if (!confirm("清除后该永久密钥立即失效，用它登录的网页也会退出，是否继续？")) return;
+  try {
+    await post("/api/web-key", { action: "clear" });
+    $("#permKey").value = "";
+    state.permLoaded = true;
+    toast("永久密钥已清除", "ok");
   } catch (err) {
     toast(err.message, "err");
   }
@@ -488,7 +540,12 @@ async function poll() {
     renderAccounts();
     appendLogs(data.logs || []);
     updateStats(data.stats || { online: 0, total: 0, addr: "" });
-    if (data.expires_in) setKeyExpiry(data.expires_in);
+    if (data.permanent) showPermanentKey();
+    else if (data.expires_in) setKeyExpiry(data.expires_in);
+    if (!state.permLoaded) {
+      state.permLoaded = true;
+      $("#permKey").value = data.permanent_key || "";
+    }
     updateTargets();
   } catch (err) {
     console.warn("状态同步失败", err);
@@ -612,6 +669,8 @@ function bind() {
   });
 
   $("#btnRenew").addEventListener("click", renewKey);
+  $("#btnSavePermKey").addEventListener("click", savePermanentKey);
+  $("#btnClearPermKey").addEventListener("click", clearPermanentKey);
   $("#btnLogout").addEventListener("click", logout);
 
   $("#btnSelectAll").addEventListener("click", () => {

@@ -64,7 +64,10 @@ from PySide6.QtWidgets import (
 from mcbot.client import McBotClient
 from mcbot import webauth, webui
 from mcbot.auto_reply import AutoReplyEngine, ReplyRule, parse_private_chat
+from mcbot.chat_command import ChatCommandService
 from mcbot.keycmd import KeyCommandHandler
+from mcbot.routes import (
+    MAX_LINE_FAILURES, describe_failure, line_address, next_line, parse_addr)
 from mcbot.teleport import TeleportService
 from mcbot.web_bridge import DesktopWebManager
 
@@ -213,6 +216,7 @@ class Bridge(QObject):
     log = Signal(str, str, str)  # (kind: system|chat, text, 账号名—聊天用)
     status = Signal(str, str)    # (账号, 状态)
     disconnected = Signal(str)   # 账号意外断开（主线程决定是否重连）
+    failed = Signal(str)         # 账号连接失败（主线程累计次数并决定切换线路）
     private = Signal(str, str)   # (账号, 聊天原文) → 私聊检测/自动回复
     teleported = Signal(str, float, float, float)  # (账号, x, y, z) → 传送点流程
     chat = Signal(str, str)      # (账号, 聊天原文) → 传送点流程读取服务器回执
@@ -237,6 +241,8 @@ class AccountRow(QFrame):
         self.status = "离线"
         self.client: Optional[McBotClient] = None
         self.manual_stop = False   # 主动下线标志（抑制自动重连）
+        self.fail_count = 0        # 连续失败次数（成功在线一段时间后清零）
+        self.line_no: Optional[int] = None   # 该账号当前使用的线路（None=跟随界面）
         self._on_change = on_change
         self.setObjectName("row")
         # 固定行高，避免单个账号被垂直拉伸占满整个列表
@@ -342,6 +348,8 @@ class MainWindow(QWidget):
         self.key_commands = KeyCommandHandler()
         # 私聊 sethome/goto 传送点流程（与 Web 端共用同一套逻辑）
         self.teleport = TeleportService()
+        # 私聊 command <指令>：执行并把服务器回执转发给发送者（与 Web 端共用）
+        self.chat_commands = ChatCommandService()
 
         # 状态栏：游戏状态 / 延迟 / 系统信息
         self._sys_version = platform.platform()
@@ -358,8 +366,11 @@ class MainWindow(QWidget):
         self.bridge.log.connect(self._on_log)
         self.bridge.status.connect(self._on_status)
         self.bridge.disconnected.connect(self._on_disconnected)
+        self.bridge.failed.connect(self._on_connect_failed)
         self.bridge.private.connect(self._on_private)
         self.bridge.chat.connect(self.teleport.on_chat, Qt.QueuedConnection)
+        self.bridge.chat.connect(
+            self.chat_commands.on_chat, Qt.QueuedConnection)
         self.bridge.teleported.connect(
             self.teleport.on_teleport, Qt.QueuedConnection)
 
@@ -465,7 +476,7 @@ class MainWindow(QWidget):
 
         btn_web_key = QPushButton("Web 密钥")
         btn_web_key.setObjectName("ghost")
-        btn_web_key.setToolTip("生成或查看 Web 控制台的登录密钥（有效 10 分钟）")
+        btn_web_key.setToolTip("生成或查看 Web 控制台的登录密钥（临时 10 分钟，可设永久密钥）")
         btn_web_key.clicked.connect(self.show_web_key)
         lay.addWidget(btn_web_key)
 
@@ -813,7 +824,7 @@ class MainWindow(QWidget):
         masters_row.addWidget(self._form_label("主人名单"))
         self.input_masters = QLineEdit()
         self.input_masters.setPlaceholderText(
-            "逗号分隔，如 Steve, Alex；仅名单内玩家可触发「仅主人」规则与 sethome/goto")
+            "逗号分隔，如 Steve, Alex；仅名单内玩家可触发「仅主人」规则与传送点命令")
         self.input_masters.editingFinished.connect(self._sync_auto_reply)
         masters_row.addWidget(self.input_masters, 1)
         v.addLayout(masters_row)
@@ -951,6 +962,15 @@ class MainWindow(QWidget):
                     log=lambda text: self.log("system", f"[{name}] {text}")):
                 return
             if self.teleport.handle(
+                    name, sender, content, self.auto_reply.masters,
+                    send_command=lambda command, n=name: self._send_command_to(
+                        n, command),
+                    reply=lambda text, log_text="": self._reply_teleport(
+                        name, sender, text, log_text),
+                    log=lambda text: self.bridge.log.emit(
+                        "system", f"[{name}] {text}", "")):
+                return
+            if self.chat_commands.handle(
                     name, sender, content, self.auto_reply.masters,
                     send_command=lambda command, n=name: self._send_command_to(
                         n, command),
@@ -1220,14 +1240,25 @@ class MainWindow(QWidget):
         os.startfile(str(LOG_DIR))
 
     # ---- 连接逻辑 ----
-    def _parse_addr(self) -> tuple:
-        addr = self.input_addr.text().strip()
-        host, _, port = addr.partition(":")
-        try:
-            port_n = int(port) if port else 25565
-        except ValueError:
-            port_n = 25565
-        return host or addr, port_n
+    def _parse_addr(self, addr: Optional[str] = None) -> tuple:
+        text = self.input_addr.text() if addr is None else addr
+        return parse_addr(text)
+
+    def _line_addr(self, line_no: int) -> str:
+        """某条线路的地址：优先取已保存的，否则用输入框里的当前地址。"""
+        saved = line_address(self.line_addresses, line_no)
+        return saved or self.input_addr.text().strip()
+
+    def _apply_line(self, idx: int) -> None:
+        """把界面切到某条线路（不回写输入框里的旧地址）。"""
+        self.current_line = idx
+        for i, btn in enumerate(self.line_buttons):
+            btn.setChecked(i == idx - 1)
+        saved = self.line_addresses.get(idx, "")
+        if saved:
+            self.input_addr.setText(saved)
+        self.line_hint.setText("已保存" if saved else "")
+        self.line_hint.setToolTip(saved)
 
     def online_selected(self) -> None:
         targets = [r for r in self.rows if r.is_checked() and r.status != "在线"]
@@ -1249,8 +1280,12 @@ class MainWindow(QWidget):
         if row is None or row.status == "在线" or row.status == "连接中":
             return
         row.manual_stop = False
-        host, port = self._parse_addr()
-        line_no = self.current_line
+        line_no = row.line_no or self.current_line
+        addr = self._line_addr(line_no)
+        if not addr:
+            self.log("system", f"[{name}] ⚠ 线路 {line_no} 没有地址，请先填写或保存")
+            return
+        host, port = self._parse_addr(addr)
         threading.Thread(target=self._connect_worker,
                          args=(row, host, port, line_no),
                          daemon=True).start()
@@ -1271,6 +1306,7 @@ class MainWindow(QWidget):
             )
             client.connect()
             row.client = client
+            row.line_no = line_no
             self.bridge.status.emit(name, "在线")
             self.bridge.log.emit("system", f"[{name}] ✅ 进入服务器", "")
             # 服务器要求 /login 时（如 zhaomc），密码非空则延迟自动登录
@@ -1282,6 +1318,7 @@ class MainWindow(QWidget):
         except Exception as exc:
             self.bridge.status.emit(name, "断开")
             self.bridge.log.emit("system", f"[{name}] ❌ 连接失败: {exc}", "")
+            self.bridge.failed.emit(name)
 
     def _on_respawn_toggle(self, on: bool) -> None:
         """勾选变化时实时同步到所有在线账号（运行选项区标注"立即生效"）。"""
@@ -1300,15 +1337,57 @@ class MainWindow(QWidget):
         row = self.row_index.get(name)
         if row is None or row.manual_stop:
             return
+        self._after_failure(row)
+
+    def _on_connect_failed(self, name: str) -> None:
+        """连接线程报错：累计失败次数（与掉线共用同一套切换线路逻辑）。"""
+        row = self.row_index.get(name)
+        if row is None or row.manual_stop:
+            return
+        self._after_failure(row)
+
+    def _after_failure(self, row: AccountRow) -> None:
+        name = row.account_name
+        line_no = row.line_no or self.current_line
+        row.fail_count += 1
+        self.log("system", f"[{name}] ⚠ 线路 {line_no} "
+                           f"{describe_failure(row.fail_count)}")
+        if row.fail_count > MAX_LINE_FAILURES:
+            self._switch_line(row)
         if self.cb_reconnect.isChecked():
             self.log("system", f"[{name}] 🔄 5 秒后自动重连…")
             QTimer.singleShot(5000, lambda n=name: self._start_account(n))
+
+    def _switch_line(self, row: AccountRow) -> bool:
+        """当前线路连续失败超过阈值：切到下一条已保存的线路。"""
+        name = row.account_name
+        current = row.line_no or self.current_line
+        next_no = next_line(current, self.line_addresses)
+        row.fail_count = 0
+        if next_no is None:
+            self.log("system", f"[{name}] ⚠ 线路 {current} 不通，"
+                               f"但没有其他已保存的线路可切换")
+            return False
+        row.line_no = next_no
+        self._apply_line(next_no)
+        self.log("system", f"[{name}] 🔁 线路 {current} 连续失败 "
+                           f"{MAX_LINE_FAILURES + 1} 次，自动切换到线路 "
+                           f"{next_no}: {line_address(self.line_addresses, next_no)}")
+        return True
+
+    def _stable_session(self, name: str, client: McBotClient) -> None:
+        """连接稳定在线一段时间后清零失败计数，避免偶发掉线累积到切换阈值。"""
+        row = self.row_index.get(name)
+        if row is None or row.client is not client or not row.online:
+            return
+        row.fail_count = 0
 
     def offline_selected(self) -> None:
         n = 0
         for row in self.rows:
             if row.is_checked() and row.status in ("在线", "连接中"):
                 row.manual_stop = True
+                row.fail_count = 0
                 if row.client:
                     row.client.disconnect()
                     row.client = None
@@ -1323,6 +1402,7 @@ class MainWindow(QWidget):
         for row in self.rows:
             if row.status in ("在线", "连接中"):
                 row.manual_stop = True
+                row.fail_count = 0
                 if row.client:
                     row.client.disconnect()
                     row.client = None
@@ -1335,6 +1415,7 @@ class MainWindow(QWidget):
         targets = [r for r in self.rows if r.is_checked()]
         for row in targets:
             row.manual_stop = True
+            row.fail_count = 0
             if row.client:
                 row.client.disconnect()
                 row.client = None
@@ -1348,6 +1429,10 @@ class MainWindow(QWidget):
         row = self.row_index.get(name)
         if row:
             row.set_status(status)
+            if status == "在线" and row.client is not None:
+                client = row.client
+                QTimer.singleShot(
+                    15000, lambda n=name, c=client: self._stable_session(n, c))
         self._refresh_counters()
 
     def send_command(self) -> None:
@@ -1381,14 +1466,11 @@ class MainWindow(QWidget):
     # ---- 线路 ----
     def _select_line(self, idx: int) -> None:
         self.line_addresses[self.current_line] = self.input_addr.text()
-        self.current_line = idx
-        for i, btn in enumerate(self.line_buttons):
-            btn.setChecked(i == idx - 1)
-        saved = self.line_addresses.get(idx, "")
-        if saved:
-            self.input_addr.setText(saved)
-        self.line_hint.setText("已保存" if saved else "")
-        self.line_hint.setToolTip(saved)
+        self._apply_line(idx)
+        # 手动选线路后账号跟随新线路（清除自动切换留下的绑定）
+        for row in self.rows:
+            row.line_no = None
+            row.fail_count = 0
 
     def save_line(self) -> None:
         addr = self.input_addr.text().strip()
@@ -1491,7 +1573,7 @@ class MainWindow(QWidget):
         """生成/查看 Web 控制台登录密钥。"""
         if webauth.current() is None:
             webauth.generate()
-            self.log("system", "[系统] 🔑 已生成 Web 登录密钥（10 分钟有效）")
+            self.log("system", "[系统] 🔑 已生成 Web 登录密钥（临时密钥，10 分钟有效）")
 
         dlg = QDialog(self)
         dlg.setWindowTitle("Web 访问密钥")
@@ -1525,10 +1607,36 @@ class MainWindow(QWidget):
         expiry.setStyleSheet("color: #8b98a9; font-size: 12.5px;")
         lay.addWidget(expiry)
 
+        lay.addSpacing(4)
+
+        perm_title = QLabel("永久密钥（自定义，永不过期）")
+        perm_title.setStyleSheet(
+            "font-size: 13.5px; font-weight: 600; color: #c9d6e6;")
+        lay.addWidget(perm_title)
+
+        perm_row = QHBoxLayout()
+        perm_row.setSpacing(8)
+        perm_input = QLineEdit()
+        perm_input.setPlaceholderText("例如 Home-Key-2026（至少 4 位，可含中文）")
+        perm_input.setMaxLength(64)
+        perm_save = QPushButton("保存")
+        perm_save.setObjectName("primary")
+        perm_clear = QPushButton("清除")
+        perm_clear.setObjectName("ghost")
+        perm_row.addWidget(perm_input, 1)
+        perm_row.addWidget(perm_save)
+        perm_row.addWidget(perm_clear)
+        lay.addLayout(perm_row)
+
+        perm_status = QLabel()
+        perm_status.setWordWrap(True)
+        perm_status.setStyleSheet("color: #627086; font-size: 12px;")
+        lay.addWidget(perm_status)
+
         note = QLabel(
-            "密钥有效期 10 分钟。游戏内私聊 get（仅主人名单）可获取当前密钥，"
-            "私聊 xy <密钥> 可续约 10 分钟；两条命令的回复也都是私聊。"
-            "网页面板右上角也能续约。")
+            "临时密钥有效期 10 分钟，游戏内私聊 get（仅主人名单）可获取，"
+            "私聊 xy <密钥> 可续约；永久密钥不会过期，可直接用于登录，无需续约。"
+            "网页面板右上角也能续约临时密钥。")
         note.setWordWrap(True)
         note.setStyleSheet("color: #627086; font-size: 12px;")
         lay.addWidget(note)
@@ -1556,6 +1664,7 @@ class MainWindow(QWidget):
         lay.addLayout(row)
 
         def refresh() -> None:
+            refresh_perm()
             record = webauth.current()
             if record is None:
                 key_label.setText("密钥已过期")
@@ -1589,15 +1698,56 @@ class MainWindow(QWidget):
         def regenerate() -> None:
             answer = QMessageBox.question(
                 dlg, "重新生成密钥",
-                "重新生成会让当前密钥和已登录的网页立即失效，是否继续？")
+                "重新生成只会更换临时密钥（永久密钥不受影响），"
+                "用临时密钥登录的网页会立即失效，是否继续？")
             if answer != QMessageBox.StandardButton.Yes:
                 return
             webauth.generate()
             refresh()
             self.log("system", "[系统] 🔑 已重新生成 Web 登录密钥")
 
+        def refresh_perm() -> None:
+            perm = webauth.permanent()
+            if perm:
+                if perm_input.text().strip() != perm:
+                    perm_input.setText(perm)
+                perm_status.setText(
+                    f"当前永久密钥：{perm}（永不过期，可直接用于登录）")
+                perm_status.setStyleSheet("color: #7ad1a0; font-size: 12px;")
+                perm_clear.setEnabled(True)
+            else:
+                perm_status.setText(
+                    "未设置永久密钥。设置后不会过期，可替代临时密钥登录。")
+                perm_status.setStyleSheet("color: #627086; font-size: 12px;")
+                perm_clear.setEnabled(False)
+
+        def save_perm() -> None:
+            try:
+                perm = webauth.set_permanent(perm_input.text())
+            except ValueError as exc:
+                QMessageBox.warning(dlg, "永久密钥", str(exc))
+                perm_input.setFocus()
+                return
+            refresh_perm()
+            self.log("system", f"[系统] 🔒 已设置永久 Web 登录密钥：{perm}")
+
+        def clear_perm() -> None:
+            if not webauth.permanent():
+                return
+            answer = QMessageBox.question(
+                dlg, "清除永久密钥",
+                "清除后该永久密钥立即失效，用它登录的网页也会退出，是否继续？")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            webauth.clear_permanent()
+            perm_input.clear()
+            refresh_perm()
+            self.log("system", "[系统] 已清除永久 Web 登录密钥")
+
         copy_btn.clicked.connect(copy_key)
         regen_btn.clicked.connect(regenerate)
+        perm_save.clicked.connect(save_perm)
+        perm_clear.clicked.connect(clear_perm)
         close_btn.clicked.connect(dlg.accept)
 
         refresh()

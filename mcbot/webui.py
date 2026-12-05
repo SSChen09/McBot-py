@@ -32,8 +32,11 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from mcbot import webauth
 from mcbot.auto_reply import AutoReplyEngine, parse_private_chat
+from mcbot.chat_command import ChatCommandService
 from mcbot.client import McBotClient
 from mcbot.keycmd import KeyCommandHandler
+from mcbot.routes import (
+    MAX_LINE_FAILURES, describe_failure, line_address, next_line)
 from mcbot.teleport import TeleportService
 
 BASE_DIR = Path(__file__).resolve().parent.parent      # McBot-py/
@@ -109,6 +112,8 @@ class BotAccount:
     manual_stop: bool = False
     last_error: str = ""
     token: int = 0                # 连接代次，避免旧回调覆盖新状态
+    fail_count: int = 0           # 连续失败次数（失败阈值后自动切换线路）
+    line_no: int = 0              # 当前使用的线路（0=跟随配置的当前线路）
 
 
 # ---------------------------------------------------------------- 管理器
@@ -127,6 +132,7 @@ class BotManager:
         self.auto_reply = AutoReplyEngine()
         self.key_commands = KeyCommandHandler()
         self.teleport = TeleportService()
+        self.chat_commands = ChatCommandService()
         self._load_config()
 
     # ---- 配置 ----
@@ -270,11 +276,27 @@ class BotManager:
 
     # ---- 连接 ----
 
-    def _addr(self) -> tuple:
-        return parse_addr(str(self.config.get("addr", "")))
+    def _line_addr(self, line_no: int) -> str:
+        """某条线路的地址：优先取已保存的，否则用主地址框。"""
+        with self._lock:
+            lines = dict(self.config.get("lines") or {})
+            fallback = str(self.config.get("addr", "")).strip()
+        return line_address(lines, line_no) or fallback
+
+    def _current_line(self) -> int:
+        with self._lock:
+            try:
+                line = int(self.config.get("current_line", 1))
+            except (TypeError, ValueError):
+                line = 1
+        return line if 1 <= line <= 4 else 1
+
+    def _addr(self, line_no: Optional[int] = None) -> tuple:
+        line = self._current_line() if line_no is None else line_no
+        return parse_addr(self._line_addr(line))
 
     def connect_many(self, names: List[str]) -> Dict[str, Any]:
-        if not str(self.config.get("addr", "")).strip():
+        if not self._line_addr(self._current_line()):
             return {"error": "请先填写服务器地址"}
         with self._lock:
             valid = [n for n in names if n in self._by_name]
@@ -300,9 +322,18 @@ class BotManager:
             acc.last_error = ""
             acc.token += 1
             token = acc.token
-        self._log("system", f"[{name}] 正在连接 {self.config['addr']} …", name)
+            line_no = acc.line_no or self._current_line()
+        addr = self._line_addr(line_no)
+        if not addr:
+            with self._lock:
+                if acc.token == token:
+                    acc.status = "断开"
+                    acc.last_error = "线路没有地址"
+            self._log("system", f"[{name}] ⚠ 线路 {line_no} 没有地址", name)
+            return
+        self._log("system", f"[{name}] 线路 {line_no}: {addr} …", name)
 
-        host, port = self._addr()
+        host, port = parse_addr(addr)
         client = McBotClient(
             host, port=port, username=name,
             on_chat=lambda text, n=name: self._on_chat(n, text),
@@ -314,10 +345,30 @@ class BotManager:
         try:
             client.connect()
         except Exception as exc:
-            if token == acc.token:
-                acc.status = "断开"
-                acc.last_error = str(exc)
+            with self._lock:
+                if token == acc.token:
+                    acc.status = "断开"
+                    acc.last_error = str(exc)
+                    acc.fail_count += 1
+                    failures = acc.fail_count
+                    current = acc.line_no or line_no
+                    switched = None
+                    if failures > MAX_LINE_FAILURES:
+                        switched = self._switch_line_locked(acc)
+                        acc.fail_count = 0
+                else:
+                    failures = 0
+                    current = line_no
+                    switched = None
             self._log("system", f"[{name}] ❌ 连接失败：{exc}", name)
+            if failures:
+                self._log("system", f"[{name}] ⚠ 线路 {current} "
+                                    f"{describe_failure(failures)}", name)
+            if switched:
+                self._log("system", f"[{name}] 🔁 线路 {current} 连续失败 "
+                                    f"{MAX_LINE_FAILURES + 1} 次，自动切换到线路 "
+                                    f"{switched}: {self._line_addr(switched)}", name)
+                self.save_config()
             self._maybe_reconnect(name, token)
             return
 
@@ -328,10 +379,12 @@ class BotManager:
                 stale = False
                 acc.client = client
                 acc.status = "在线"
+                acc.line_no = line_no
         if stale:
             client.disconnect()
             return
         self._log("system", f"[{name}] ✅ 已进入服务器", name)
+        threading.Timer(15.0, self._mark_stable, args=(name, client)).start()
         if bool(self.config.get("auto_login", True)) and acc.password:
             threading.Thread(
                 target=self._auto_login, args=(name, client, acc.password),
@@ -346,6 +399,30 @@ class BotManager:
             except Exception as exc:
                 self._log("system", f"[{name}] 自动登录失败：{exc}", name)
 
+    def _switch_line_locked(self, acc: BotAccount) -> Optional[int]:
+        """（调用方持锁）切到下一条已保存的线路，返回新线路号或 None。"""
+        current = acc.line_no or self._current_line()
+        lines = dict(self.config.get("lines") or {})
+        next_no = next_line(current, lines)
+        if next_no is None:
+            return None
+        acc.line_no = next_no
+        try:
+            active = int(self.config.get("current_line", 1))
+        except (TypeError, ValueError):
+            active = 1
+        if active == current:
+            self.config["current_line"] = next_no
+        return next_no
+
+    def _mark_stable(self, name: str, client: McBotClient) -> None:
+        """稳定在线 15 秒后清零失败计数，避免偶发掉线累积到切换阈值。"""
+        with self._lock:
+            acc = self._by_name.get(name)
+            if acc is None or acc.client is not client or acc.status != "在线":
+                return
+            acc.fail_count = 0
+
     def _on_disconnect(self, name: str, reason: str) -> None:
         self.teleport.cancel(name, "连接已断开")
         with self._lock:
@@ -356,8 +433,25 @@ class BotManager:
             manual = acc.manual_stop
             acc.status = "离线" if manual else "断开"
             token = acc.token
+            failures = 0
+            switched = None
+            current = acc.line_no or self._current_line()
+            if not manual:
+                acc.fail_count += 1
+                failures = acc.fail_count
+                if failures > MAX_LINE_FAILURES:
+                    switched = self._switch_line_locked(acc)
+                    acc.fail_count = 0
         if not manual:
             self._log("system", f"[{name}] ⛔ 已断开：{reason}", name)
+            if failures:
+                self._log("system", f"[{name}] ⚠ 线路 {current} "
+                                    f"{describe_failure(failures)}", name)
+            if switched:
+                self._log("system", f"[{name}] 🔁 线路 {current} 连续失败 "
+                                    f"{MAX_LINE_FAILURES + 1} 次，自动切换到线路 "
+                                    f"{switched}: {self._line_addr(switched)}", name)
+                self.save_config()
             self._maybe_reconnect(name, token)
 
     def _maybe_reconnect(self, name: str, token: int) -> None:
@@ -384,6 +478,7 @@ class BotManager:
         for acc in targets:
             acc.manual_stop = True
             acc.token += 1
+            acc.fail_count = 0
             self.teleport.cancel(acc.name, "账号已手动下线")
             client = acc.client
             acc.client = None
@@ -404,6 +499,8 @@ class BotManager:
         self._log("chat", text, name)
         # 接受/拒绝传送邀请的系统消息也要经过传送流程（线程安全）
         self.teleport.on_chat(name, text)
+        # command 的服务器回执收集（线程安全）
+        self.chat_commands.on_chat(name, text)
         # 自己发出的私聊（“你悄悄对 xxx 说”）不算接收
         if text.lstrip().startswith("你悄悄对"):
             return
@@ -420,6 +517,15 @@ class BotManager:
         if client is None or not client.running:
             return
         if self.teleport.handle(
+                name, sender, content, self.auto_reply.masters,
+                send_command=lambda command, n=name: self._send_command_to(
+                    n, command),
+                reply=lambda message, log_text="": self._reply_private(
+                    name, sender, message, log_text),
+                log=lambda message: self._log(
+                    "system", f"[{name}] {message}", name)):
+            return
+        if self.chat_commands.handle(
                 name, sender, content, self.auto_reply.masters,
                 send_command=lambda command, n=name: self._send_command_to(
                     n, command),
@@ -539,7 +645,14 @@ class BotManager:
                     line = int(data["current_line"])
                 except (TypeError, ValueError):
                     line = 1
+                changed = max(1, min(4, line)) != int(
+                    self.config.get("current_line", 1) or 1)
                 self.config["current_line"] = max(1, min(4, line))
+                if changed:
+                    # 手动换线路后，所有账号跟随新线路（清除自动切换绑定）
+                    for acc in self._accounts:
+                        acc.line_no = 0
+                        acc.fail_count = 0
         self.save_config()
         return {"ok": True}
 
@@ -662,9 +775,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "time": time.time()})
             return
         if path == "/api/auth":
-            authed = bool(self._session_key())
-            self._json({"authed": authed,
-                        "expires_in": webauth.remaining() if authed else 0})
+            key = self._session_key()
+            self._json({"authed": bool(key),
+                        "permanent": webauth.is_permanent(key) if key else False,
+                        "expires_in": webauth.remaining() if key else 0})
             return
         if path == "/api/state":
             if not self._require_auth():
@@ -674,7 +788,10 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 since = 0
             payload = mgr.snapshot(since)
-            payload["expires_in"] = webauth.remaining()
+            key = self._session_key()
+            payload["permanent"] = webauth.is_permanent(key)
+            payload["permanent_key"] = webauth.permanent() or ""
+            payload["expires_in"] = 0 if payload["permanent"] else webauth.remaining()
             self._json(payload)
             return
         if path == "/api/ping":
@@ -704,15 +821,15 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/login":
             key = str(data.get("key", "")).strip()
-            record = webauth.current()
-            if not record or not webauth.validate(key):
+            if not webauth.validate(key):
                 self._json({"error": "密钥无效或已过期"}, 401)
                 return
             token = secrets.token_hex(16)
             with SESSIONS_LOCK:
-                SESSIONS[token] = record["key"]
+                SESSIONS[token] = key
             self._json(
-                {"ok": True, "expires_in": webauth.remaining()},
+                {"ok": True, "permanent": webauth.is_permanent(key),
+                 "expires_in": 0 if webauth.is_permanent(key) else webauth.remaining()},
                 headers=[self._session_cookie(token)])
             return
 
@@ -728,12 +845,28 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/renew":
             key = self._session_key()
+            if webauth.is_permanent(key):
+                self._json({"ok": True, "permanent": True, "expires_in": 0})
+                return
             record = webauth.renew(key)
             if not record:
                 self._json({"error": "密钥已失效，请重新登录"}, 401)
                 return
-            self._json({"ok": True, "expires_in": webauth.remaining(),
+            self._json({"ok": True, "permanent": False,
+                        "expires_in": webauth.remaining(),
                         "expires_at": webauth.expiry_text(record)})
+            return
+        if path == "/api/web-key":
+            if str(data.get("action", "")).strip().lower() == "clear":
+                cleared = webauth.clear_permanent()
+                self._json({"ok": True, "permanent": "", "cleared": cleared})
+                return
+            try:
+                perm = webauth.set_permanent(str(data.get("key", "")))
+            except ValueError as exc:
+                self._json({"error": str(exc)}, 400)
+                return
+            self._json({"ok": True, "permanent": perm})
             return
 
         if path == "/api/accounts":

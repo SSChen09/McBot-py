@@ -24,7 +24,7 @@
 
     <label class="login-field">
       <span>访问密钥</span>
-      <input class="input" id="keyInput" placeholder="XXXX-XXXX-XXXX"
+      <input class="input" id="keyInput" placeholder="临时密钥或永久密钥"
              spellcheck="false" autocomplete="off" autofocus>
     </label>
 
@@ -35,10 +35,11 @@
     <p class="login-error" id="loginError" hidden></p>
 
     <div class="login-note">
-      <p>密钥有效期为 <b>10 分钟</b>，到期后需要重新登录。</p>
+      <p>临时密钥有效期 <b>10 分钟</b>，到期后需要重新登录；</p>
+      <p>也可以在「Web 密钥」中设置<b>永久密钥</b>，自定义且永不过期。</p>
       <p>续约：在面板右上角点「续约」，或在游戏内私聊机器人
-        <code>xy &lt;密钥&gt;</code>。</p>
-      <p>获取密钥：在桌面端点「Web 密钥」生成，或游戏内私聊
+        <code>xy &lt;密钥&gt;</code>（仅临时密钥）。</p>
+      <p>获取密钥：在桌面端点「Web 密钥」生成/查看，或游戏内私聊
         <code>get</code>（仅主人名单）。</p>
     </div>
   </form>

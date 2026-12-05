@@ -60,7 +60,7 @@ class KeyCommandHandler:
             if not any(str(m).strip() for m in masters):
                 if log:
                     log("未配置主人名单，游戏内 get/xy 已忽略")
-                reply("未配置主人名单，无法通过游戏获取密钥。",
+                reply("喵？主人名单还没配置，本喵不能把密钥交给任何人哦。",
                       "未配置主人名单提示已通过私聊发送")
             return False
 
@@ -71,28 +71,46 @@ class KeyCommandHandler:
 
         kind, key = parsed
         if kind == GET:
+            perm = webauth.permanent()
             record = webauth.current()
+            if perm:
+                text = f"喵～当前永久密钥是 {perm}（永不过期）(ฅ^•ﻌ•^ฅ)"
+                if record:
+                    left = webauth.remaining(record)
+                    minutes, seconds = divmod(left, 60)
+                    text += (f" 临时密钥：{record['key']}，"
+                             f"还剩 {minutes} 分 {seconds} 秒喵。")
+                else:
+                    text += " 临时密钥现在不可用喵。"
+                reply(text, "密钥已通过私聊发送")
+                return True
             if not record:
-                reply("当前没有有效密钥，请先在桌面端生成（有效 10 分钟）。",
+                reply("喵…现在没有有效密钥，主人先在桌面端生成一个"
+                      "（有效 10 分钟），或者设一个永久密钥吧。",
                       "无有效密钥提示已通过私聊发送")
                 return True
             left = webauth.remaining(record)
             minutes, seconds = divmod(left, 60)
             reply(
-                f"当前密钥：{record['key']}，剩余 {minutes} 分 {seconds} 秒。"
-                f"私聊 xy {record['key']} 可续约 10 分钟。",
+                f"喵～当前密钥：{record['key']}，还剩 {minutes} 分 {seconds} 秒。"
+                f"私聊 xy {record['key']} 就能续 10 分钟喵。",
                 "当前密钥已通过私聊发送",
             )
+            return True
+
+        if webauth.is_permanent(key):
+            reply("喵，这是永久密钥，不用续约啦～",
+                  "永久密钥续约提示已通过私聊发送")
             return True
 
         record = webauth.renew(key)
         if record:
             reply(
-                f"续约成功，密钥 {record['key']} 已延长 10 分钟"
-                f"（至 {webauth.expiry_text(record)}）。",
+                f"喵！续约成功，密钥 {record['key']} 又续了 10 分钟"
+                f"（到 {webauth.expiry_text(record)}）(｡•ᴗ•｡)",
                 "续约结果已通过私聊发送",
             )
         else:
-            reply("密钥无效或已过期，无法续约，请重新获取。",
+            reply("呜…密钥无效或过期了，续不上喵，主人重新获取一个吧。",
                   "续约失败结果已通过私聊发送")
         return True

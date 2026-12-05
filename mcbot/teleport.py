@@ -1,4 +1,12 @@
-"""私聊传送点命令：sethome <名称> / goto <名称>。
+"""私聊传送点命令：sethome <名称> / goto <名称> / delhome <名称> / listhome。
+
+delhome 流程：
+  1. 在本机 home.json 中查找名称，找不到直接回复；
+  2. 向服务器发送 /delhome <名称>（LiteTeleport 的删除命令）；
+  3. 从 home.json 中删除该名称，并回复剩余传送点列表。
+
+listhome 流程：直接读取 home.json，按序号返回该账号已用 sethome 保存的
+传送点名称列表，不向服务器发送任何命令。
 
 sethome 流程：
   1. 私聊回复，确认开始保存；
@@ -35,14 +43,22 @@ HOME_FILE = BASE_DIR / "home.json"
 
 SET_HOME = "sethome"
 GOTO = "goto"
+DEL_HOME = "delhome"
+LIST_HOME = "listhome"
 
 MAX_NAME_LENGTH = 32
 _COOLDOWN_SECONDS = 2.0
+# listhome 只读本地文件，限制一次最多列出多少个名称，避免私聊文本过长。
+_MAX_LISTED_HOMES = 8
+# 私聊单条消息的安全长度（原版 /tell 上限 256 字符）。
+_MAX_CHAT_CHARS = 220
 
 # 名称 → 序号的持久化使用模块级锁，桌面端与 Web 端同进程时也不会重复分配。
 _STORE_LOCK = threading.RLock()
 
-_COMMAND_RE = re.compile(r"^(sethome|goto)\s+(.+)$", re.IGNORECASE | re.DOTALL)
+_COMMAND_RE = re.compile(
+    r"^(sethome|goto|delhome|listhome)(?:\s+(.+))?$",
+    re.IGNORECASE | re.DOTALL)
 
 # 服务器在“别人请求传送到你这里”时给出的提示，不能当成对方接受了邀请。
 _TPA_PROMPT_MARKERS = (
@@ -55,7 +71,10 @@ _TPA_PROMPT_MARKERS = (
 
 
 def parse_command(content: str) -> Optional[Tuple[str, str]]:
-    """解析私聊内容，返回 ('sethome'|'goto', 名称)；不匹配返回 None。"""
+    """解析私聊内容，返回 ('sethome'|'goto'|'delhome'|'listhome', 名称)。
+
+    listhome 不需要名称，此时名称为空串；不匹配返回 None。
+    """
     text = (content or "").strip()
     if text.startswith("/"):
         text = text[1:].lstrip()
@@ -63,7 +82,7 @@ def parse_command(content: str) -> Optional[Tuple[str, str]]:
     if not match:
         return None
     kind = match.group(1).lower()
-    name = " ".join(match.group(2).split())
+    name = " ".join(match.group(2).split()) if match.group(2) else ""
     return kind, name
 
 
@@ -163,6 +182,23 @@ def _looks_home_missing(text: str) -> bool:
     return has_missing and ("家" in text or "home" in low)
 
 
+def format_home_list(homes: Dict[str, int], limit: int = _MAX_LISTED_HOMES) -> str:
+    """把“名称 → 序号”格式化成一条便于私聊阅读的列表。"""
+    if not homes:
+        return "喵…本喵还没有保存任何传送点呢，主人先私聊 sethome <名称> 存一个吧 (=^･ω･^=)"
+    ordered = sorted(homes.items(), key=lambda kv: kv[1])
+    shown = ordered[:limit]
+    parts = "；".join(f"{slot}. {name}" for name, slot in shown)
+    if len(ordered) > limit:
+        parts += f"；…等 {len(ordered)} 个"
+    return _fit_chat(f"本喵已保存 {len(ordered)} 个传送点：{parts} 喵～")
+
+
+def _fit_chat(text: str, limit: int = _MAX_CHAT_CHARS) -> str:
+    """保证私聊文本不超过服务器的长度上限。"""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 class HomeStore:
     """按账号保存“名称 → 序号”映射，持久化在独立于 config.json 的 home.json。
 
@@ -227,6 +263,22 @@ class HomeStore:
                     continue
                 for home_name, slot in homes.items():
                     if home_name.casefold() == key:
+                        return slot
+        return None
+
+    def remove(self, account: str, name: str) -> Optional[int]:
+        """删除账号下的名称并写盘，返回被删除的序号；不存在返回 None。"""
+        key = " ".join(str(name).split()).casefold()
+        acct = (str(account).strip() or "-")
+        with _STORE_LOCK:
+            self.reload()
+            for existing, homes in self._accounts.items():
+                if existing.casefold() != acct.casefold():
+                    continue
+                for home_name, slot in list(homes.items()):
+                    if home_name.casefold() == key:
+                        del homes[home_name]
+                        self._save()
                         return slot
         return None
 
@@ -348,19 +400,30 @@ class TeleportService:
 
         if not is_master(sender, masters):
             if not any(str(m).strip() for m in masters):
-                _log("未配置主人名单，sethome/goto 已忽略")
+                _log("未配置主人名单，传送点命令已忽略")
             return False
 
         kind, name = parsed
+
+        # listhome 只读本地记录，不占用冷却也不等待服务器。
+        if kind == LIST_HOME:
+            homes = self.store.snapshot(account)
+            _log(f"🧭 listhome：返回 {len(homes)} 个传送点")
+            _reply(format_home_list(homes), "传送点列表已通过私聊发送")
+            return True
+
         if not name:
-            _reply("用法：sethome <名称> 或 goto <名称>", "用法提示已通过私聊发送")
+            _reply("喵？用法是这样的：sethome <名称>、goto <名称>、"
+                   "delhome <名称>，或 listhome 看看本喵保存的传送点～",
+                   "用法提示已通过私聊发送")
             return True
         if len(name) > MAX_NAME_LENGTH:
-            _reply(f"名称过长（最多 {MAX_NAME_LENGTH} 个字符）。",
+            _reply(f"喵呜，名字太长啦（最多 {MAX_NAME_LENGTH} 个字符），"
+                   f"本喵记不住！",
                    "名称过长提示已通过私聊发送")
             return True
         if any(ch.isspace() for ch in name):
-            _reply("名称不能包含空格，请换一个名称（例如 sethome 家）。",
+            _reply("喵？名字里不能带空格，换一个吧（例如 sethome 家）。",
                    "名称包含空格提示已通过私聊发送")
             return True
 
@@ -372,15 +435,20 @@ class TeleportService:
 
         with self._lock:
             if account in self._jobs:
-                _reply("上一个传送流程还在进行中，请稍后再试。",
+                _reply("喵…上一个传送流程还在进行中呢，稍等一下再叫本喵嘛。",
                        "传送流程占用提示已通过私聊发送")
                 return True
+
+            if kind == DEL_HOME:
+                return self._delete_home(
+                    account, name, send_command, _reply, _log)
+
             if kind == SET_HOME:
                 try:
                     slot = self.store.assign(account, name)
                 except OSError as exc:
                     _log(f"❌ 保存传送点名称失败：{exc}")
-                    _reply("保存传送点失败，请查看日志。",
+                    _reply("呜…保存传送点失败喵，主人看看日志好不好？",
                            "保存传送点失败提示已通过私聊发送")
                     return True
                 job = self._new_job(
@@ -388,12 +456,12 @@ class TeleportService:
                     send_command, reply, log)
                 if not self._send(job, f"tpa {sender}"):
                     self._drop(account, job)
-                    _reply("发送 /tpa 失败，请稍后再试。",
+                    _reply("喵呜，/tpa 发送失败，过一会儿再试试吧。",
                            "tpa 发送失败提示已通过私聊发送")
                     return True
                 _log(f"🧭 保存传送点「{name}」：序号 {slot}，已向 {sender} 发送 tpa")
-                _reply(f"正在前往你的位置保存传送点「{name}」（序号 {slot}），"
-                       f"请接受传送请求…",
+                _reply(f"喵～本喵正跑向主人，去保存传送点「{name}」（序号 {slot}），"
+                       f"快接受传送请求嘛 (｡･ω･｡)ﾉ",
                        f"已开始保存传送点「{name}」")
                 self._arm(account, job, self.timeout_tpa, "wait_tpa")
                 return True
@@ -401,7 +469,8 @@ class TeleportService:
             slot = self.store.slot_for(account, name)
             if slot is None:
                 _log(f"goto 未找到传送点「{name}」")
-                _reply(f"没有名为「{name}」的传送点，请先私聊 sethome {name} 保存。",
+                _reply(f"喵？本喵没有名为「{name}」的传送点，"
+                       f"主人先私聊 sethome {name} 存一个吧。",
                        "未找到传送点提示已通过私聊发送")
                 return True
             job = self._new_job(
@@ -409,14 +478,53 @@ class TeleportService:
                 send_command, reply, log)
             if not self._send(job, f"home {name}"):
                 self._drop(account, job)
-                _reply("发送 /home 失败，请稍后再试。",
+                _reply("喵呜，/home 发送失败，稍后再试试喵。",
                        "home 发送失败提示已通过私聊发送")
                 return True
             _log(f"🧭 前往传送点「{name}」：序号 {slot}，已向 {sender} 发送 home {name}")
-            _reply(f"正在前往传送点「{name}」（序号 {slot}）…",
+            _reply(f"喵～本喵出发去传送点「{name}」（序号 {slot}）啦，跟紧本喵！",
                    f"已开始前往传送点「{name}」")
             self._arm(account, job, self.timeout_home, "wait_home")
             return True
+
+    def _delete_home(
+        self,
+        account: str,
+        name: str,
+        send_command: Callable[[str], None],
+        reply: Callable[[str, str], None],
+        log: Callable[[str], None],
+    ) -> bool:
+        """删除一条 sethome 记录：先让服务器执行 /delhome，再清理本地映射。"""
+        slot = self.store.slot_for(account, name)
+        if slot is None:
+            homes = self.store.snapshot(account)
+            reply(_fit_chat(
+                      f"喵？没有名为「{name}」的传送点呢。{format_home_list(homes)}"),
+                  "删除未找到传送点提示已通过私聊发送")
+            return True
+        try:
+            send_command(f"delhome {name}")
+        except Exception as exc:  # send_command 由 GUI/Web 注入，可能抛异常
+            log(f"❌ 删除传送点「{name}」失败：{exc}")
+            reply("喵呜，/delhome 发送失败，本地记录没有删除，稍后再试试喵。",
+                  "delhome 发送失败提示已通过私聊发送")
+            return True
+        try:
+            self.store.remove(account, name)
+        except OSError as exc:
+            log(f"❌ 删除传送点「{name}」后清理本地记录失败：{exc}")
+            reply("喵…服务器收到删除指令了，可是本地记录清理失败啦，"
+                  "主人看看日志 (；´д｀)",
+                  "本地记录清理失败提示已通过私聊发送")
+            return True
+        homes = self.store.snapshot(account)
+        log(f"🧭 已删除传送点「{name}」（序号 {slot}），剩余 {len(homes)} 个")
+        reply(_fit_chat(
+                  f"喵！已删除传送点「{name}」（序号 {slot}）～"
+                  f"{format_home_list(homes)}"),
+              f"已删除传送点「{name}」")
+        return True
 
     # ---- 客户端事件 ----
 
@@ -431,7 +539,7 @@ class TeleportService:
                 self._cancel_timer(job)
                 if not self._send(job, f"sethome {job.name}"):
                     self._drop(account, job)
-                    job.reply("发送 /sethome 失败，本次保存已取消。",
+                    job.reply("喵呜，/sethome 发送失败，这次保存取消啦。",
                               "sethome 发送失败提示已通过私聊发送")
                     self._home_now(job)
                     return
@@ -444,14 +552,14 @@ class TeleportService:
                 self._cancel_timer(job)
                 if not self._send(job, f"tpahere {job.sender}"):
                     self._drop(account, job)
-                    job.reply("发送 /tpahere 失败，机器人将返回出生点。",
+                    job.reply("喵呜，/tpahere 发送失败，本喵先回出生点啦。",
                               "tpahere 发送失败提示已通过私聊发送")
                     self._home_now(job)
                     return
                 job.log(f"📍 已到达传送点「{job.name}」，已向 {job.sender} 发送 tpahere")
                 job.reply(
-                    f"已到达传送点「{job.name}」（序号 {job.slot}），"
-                    f"已向你发送传送邀请。",
+                    f"喵！本喵到传送点「{job.name}」（序号 {job.slot}）啦，"
+                    f"传送邀请已经发出，主人快接受 (ฅ^•ﻌ•^ฅ)",
                     f"已向 {job.sender} 发送传送邀请")
                 self._arm(account, job, self.timeout_accept, "wait_accept")
 
@@ -466,7 +574,7 @@ class TeleportService:
                     reason = " ".join(text.split())
                     self._drop(account, job)
                     job.log(f"❌ 保存传送点「{job.name}」失败：{reason}")
-                    job.reply(f"保存传送点「{job.name}」失败：{reason}",
+                    job.reply(f"呜…保存传送点「{job.name}」失败喵：{reason}",
                               "保存失败提示已通过私聊发送")
                     self._home_now(job)
                     return
@@ -479,8 +587,8 @@ class TeleportService:
                 if _looks_home_missing(text):
                     self._drop(account, job)
                     job.log(f"❌ 服务器上不存在传送点「{job.name}」")
-                    job.reply(f"服务器上没有名为「{job.name}」的传送点，"
-                              f"请重新私聊 sethome {job.name} 保存。",
+                    job.reply(f"喵？服务器上没有名为「{job.name}」的传送点，"
+                              f"主人重新私聊 sethome {job.name} 存一下吧。",
                               "服务器缺少传送点提示已通过私聊发送")
                     self._home_now(job)
                 return
@@ -489,7 +597,7 @@ class TeleportService:
             if _looks_denied(text, job.sender, account):
                 self._drop(account, job)
                 job.log(f"🚫 {job.sender} 拒绝了传送邀请")
-                job.reply("传送邀请被拒绝，机器人正在返回出生点。",
+                job.reply("喵…传送邀请被拒绝啦，本喵先回出生点 (´･ω･`)",
                           "拒绝结果已通过私聊发送")
                 self._home_now(job)
                 return
@@ -497,7 +605,7 @@ class TeleportService:
                 job.stage = "return_home"
                 self._cancel_timer(job)
                 job.log(f"✅ {job.sender} 已接受传送邀请")
-                job.reply("已收到你的回应，机器人正在返回出生点。",
+                job.reply("喵～已收到你的回应，本喵这就回出生点啦 (｡•ᴗ•｡)",
                           "接受结果已通过私聊发送")
                 self._arm(account, job, self.return_delay, "return_home")
 
@@ -565,8 +673,8 @@ class TeleportService:
         self._cancel_timer(job)
         job.log(f"✅ 传送点「{job.name}」已保存（序号 {job.slot}）")
         job.reply(
-            f"已到达你的位置，传送点「{job.name}」已保存（序号 {job.slot}），"
-            f"正在返回出生点。",
+            f"喵！本喵到你身边啦，传送点「{job.name}」已保存（序号 {job.slot}），"
+            f"现在回出生点～",
             f"传送点「{job.name}」已保存为序号 {job.slot}")
         self._arm(account, job, self.return_delay, "return_home")
 
@@ -605,17 +713,17 @@ class TeleportService:
             if stage == "wait_tpa":
                 self._drop(account, job)
                 job.log(f"⌛ 等待 /tpa 生效超时（{job.name}）")
-                job.reply(f"未等到传送确认，保存传送点「{job.name}」已取消。",
+                job.reply(f"喵…没等到传送确认，保存传送点「{job.name}」已取消啦。",
                           "保存传送点超时提示已通过私聊发送")
             elif stage == "wait_home":
                 self._drop(account, job)
                 job.log(f"⌛ 等待 /home 生效超时（{job.name}）")
-                job.reply(f"未到达传送点「{job.name}」，本次传送已取消。",
+                job.reply(f"喵…没到达传送点「{job.name}」，这次传送取消啦。",
                           "传送点到达超时提示已通过私聊发送")
                 self._home_now(job)
             elif stage == "wait_accept":
                 self._drop(account, job)
                 job.log(f"⌛ 等待 {job.sender} 接受传送邀请超时")
-                job.reply("等待回应超时，机器人将返回出生点。",
+                job.reply("喵…等待回应超时啦，本喵先回出生点 (｡•́︿•̀｡)",
                           "等待接受超时提示已通过私聊发送")
                 self._home_now(job)
