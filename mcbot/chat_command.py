@@ -19,6 +19,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional
 
+from . import messages
 from .auto_reply import parse_private_chat
 from .keycmd import is_master
 
@@ -32,7 +33,7 @@ COOLDOWN_SECONDS = 1.0
 # 会再次产生私聊的指令，禁止通过 command 递归执行
 BLOCKED_COMMANDS = frozenset({"tell", "msg", "w", "r", "reply", "whisper"})
 
-USAGE = "喵？用法是这样的：command <指令>，比如私聊 command list 试试～"
+USAGE = messages.text("command.usage")
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _CODE_RE = re.compile(r"§[0-9a-fk-or]", re.I)
@@ -131,14 +132,15 @@ class ChatCommandService:
         command = command.lstrip("/").strip()
         head = command.split()[0].lower() if command.split() else ""
         if head in BLOCKED_COMMANDS:
-            reply("喵！command 不能执行私聊类指令（tell/msg/w/r 这些）哦。",
-                  "已拒绝私聊类指令")
+            reply(messages.text("command.blocked"), "已拒绝私聊类指令")
             return True
 
         try:
             send_command(command)
         except Exception as exc:  # 账号已下线等
-            reply(f"喵呜，/{command} 执行失败啦：{exc}", "command 发送失败")
+            reply(messages.text("command.send_failed",
+                                command=command, error=exc),
+                  "command 发送失败")
             if log:
                 log(f"执行 /{command} 失败：{exc}")
             return True
@@ -203,9 +205,11 @@ class ChatCommandService:
             pending.timer.cancel()
             pending.timer = None
         if pending.lines:
-            text = f"喵～/{pending.command} → " + " | ".join(pending.lines)
+            text = messages.text("command.done", command=pending.command,
+                                 lines=" | ".join(pending.lines))
         else:
-            text = f"喵～/{pending.command} 已执行，不过服务器没有回话喵。"
+            text = messages.text("command.no_feedback",
+                                 command=pending.command)
         if len(text) > self.max_chars:
             text = text[: self.max_chars - 1] + "…"
         try:

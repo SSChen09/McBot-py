@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -66,6 +67,7 @@ from mcbot import webauth, webui
 from mcbot.auto_reply import AutoReplyEngine, ReplyRule, parse_private_chat
 from mcbot.chat_command import ChatCommandService
 from mcbot.keycmd import KeyCommandHandler
+from mcbot import messages as message_table
 from mcbot.routes import (
     MAX_LINE_FAILURES, describe_failure, line_address, next_line, parse_addr)
 from mcbot.teleport import TeleportService
@@ -479,6 +481,12 @@ class MainWindow(QWidget):
         btn_web_key.setToolTip("生成或查看 Web 控制台的登录密钥（临时 10 分钟，可设永久密钥）")
         btn_web_key.clicked.connect(self.show_web_key)
         lay.addWidget(btn_web_key)
+
+        btn_messages = QPushButton("文案")
+        btn_messages.setObjectName("ghost")
+        btn_messages.setToolTip("下载 / 上传 / 恢复机器人游戏内回复文案（mcbot/messages.py）")
+        btn_messages.clicked.connect(self.show_message_editor)
+        lay.addWidget(btn_messages)
 
         btn_save_cfg = QPushButton("保存配置")
         btn_save_cfg.setToolTip("把当前账号、线路与选项写入 config.json")
@@ -1634,8 +1642,9 @@ class MainWindow(QWidget):
         lay.addWidget(perm_status)
 
         note = QLabel(
-            "临时密钥有效期 10 分钟，游戏内私聊 get（仅主人名单）可获取，"
-            "私聊 xy <密钥> 可续约；永久密钥不会过期，可直接用于登录，无需续约。"
+            "临时密钥有效期 10 分钟，游戏内私聊 get 可获取、creat 可重新生成、"
+            "listkey 可列出全部可用密钥（仅主人名单），私聊 xy <密钥> 可续约；"
+            "永久密钥不会过期，可直接用于登录，无需续约。"
             "网页面板右上角也能续约临时密钥。")
         note.setWordWrap(True)
         note.setStyleSheet("color: #627086; font-size: 12px;")
@@ -1755,6 +1764,125 @@ class MainWindow(QWidget):
         timer.setInterval(1000)
         timer.timeout.connect(refresh)
         timer.start()
+        dlg.exec()
+
+    def show_message_editor(self) -> None:
+        """下载 / 上传 / 恢复机器人游戏内回复文案。"""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("游戏内回复文案")
+        dlg.setMinimumWidth(520)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(22, 20, 22, 18)
+        lay.setSpacing(12)
+
+        title = QLabel("游戏内回复文案")
+        title.setStyleSheet("font-size: 16px; font-weight: 600; color: #e6edf3;")
+        lay.addWidget(title)
+
+        sub = QLabel(
+            "机器人私聊说出去的话都集中在 mcbot/messages.py 的文案表里。"
+            "先「下载文案」得到 JSON，用任意文本编辑器改好后再「上传文案」，"
+            "保存后立即生效、无需重启。")
+        sub.setWordWrap(True)
+        sub.setStyleSheet("color: #8b98a9; font-size: 12.5px;")
+        lay.addWidget(sub)
+
+        status = QLabel()
+        status.setWordWrap(True)
+        status.setStyleSheet("color: #9dc0ff; font-size: 12.5px;")
+        lay.addWidget(status)
+
+        def refresh_status() -> None:
+            total = len(message_table.TEXTS)
+            if message_table.has_override():
+                status.setText(
+                    f"共 {total} 条 · 已启用自定义文案（{message_table.OVERRIDE_FILE.name}）")
+                status.setStyleSheet("color: #7ad1a0; font-size: 12.5px;")
+            else:
+                status.setText(f"共 {total} 条 · 当前使用默认文案")
+                status.setStyleSheet("color: #9dc0ff; font-size: 12.5px;")
+
+        def download() -> None:
+            path, _ = QFileDialog.getSaveFileName(
+                dlg, "保存文案表", str(Path.home() / "mcbot-messages.json"),
+                "JSON 文件 (*.json)")
+            if not path:
+                return
+            data = {"version": 1, "texts": message_table.effective()}
+            try:
+                Path(path).write_text(
+                    json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8")
+            except OSError as exc:
+                QMessageBox.warning(dlg, "下载文案", f"写入失败：{exc}")
+                return
+            self.log("system", f"[系统] 📄 文案表已导出：{path}")
+            QMessageBox.information(dlg, "下载文案", f"已保存到：\n{path}")
+
+        def upload() -> None:
+            path, _ = QFileDialog.getOpenFileName(
+                dlg, "选择文案表", str(Path.home()),
+                "JSON 文件 (*.json);;所有文件 (*)")
+            if not path:
+                return
+            try:
+                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(dlg, "上传文案", f"读取失败：{exc}")
+                return
+            try:
+                warnings = message_table.save(raw)
+            except ValueError as exc:
+                QMessageBox.warning(dlg, "上传文案", str(exc))
+                return
+            refresh_status()
+            message = "文案已保存并立即生效。"
+            if warnings:
+                message += "\n" + "\n".join(warnings)
+            self.log("system", "[系统] ✏️ 已更新游戏内回复文案")
+            QMessageBox.information(dlg, "上传文案", message)
+
+        def restore() -> None:
+            if not message_table.has_override():
+                QMessageBox.information(dlg, "恢复默认", "当前没有自定义文案。")
+                return
+            answer = QMessageBox.question(
+                dlg, "恢复默认", "删除自定义文案并恢复默认表，是否继续？")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            message_table.reset()
+            refresh_status()
+            self.log("system", "[系统] ↩️ 已恢复默认游戏内回复文案")
+            QMessageBox.information(dlg, "恢复默认", "已恢复默认文案。")
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        btn_download = QPushButton("下载文案")
+        btn_download.setObjectName("primary")
+        btn_upload = QPushButton("上传文案")
+        btn_restore = QPushButton("恢复默认")
+        btn_restore.setObjectName("ghost")
+        btn_close = QPushButton("关闭")
+        btn_close.setObjectName("ghost")
+        row.addWidget(btn_download)
+        row.addWidget(btn_upload)
+        row.addWidget(btn_restore)
+        row.addStretch(1)
+        row.addWidget(btn_close)
+        lay.addLayout(row)
+
+        note = QLabel(
+            "键名不能改；{name}、{command} 等是占位符，可保留或删除，"
+            "但写错花括号时该句会原样发出。未知键名、空文案或含换行的文案会被拒绝。")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #627086; font-size: 12px;")
+        lay.addWidget(note)
+
+        btn_download.clicked.connect(download)
+        btn_upload.clicked.connect(upload)
+        btn_restore.clicked.connect(restore)
+        btn_close.clicked.connect(dlg.accept)
+        refresh_status()
         dlg.exec()
 
     # ---- 配置保存/加载 ----

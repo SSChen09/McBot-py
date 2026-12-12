@@ -170,6 +170,30 @@
           </div>
         </div>
       </details>
+
+      <details class="card reply" id="textCard">
+        <summary class="card__head">
+          <h2>游戏内回复文案</h2>
+          <span class="hint">下载 → 修改 → 上传保存</span>
+          <span class="spacer"></span>
+          <span class="chip" id="textChip">默认文案</span>
+          <span class="chevron">▾</span>
+        </summary>
+        <div class="reply__body">
+          <p class="hint" id="textHint">
+            机器人私聊说出去的话都在这里。下载 JSON 修改后上传即可立即生效，键名不要改；
+            {name}、{command} 等占位符可保留或删除。
+          </p>
+          <div class="reply__foot">
+            <button class="btn sm" type="button" id="btnTextDownload">下载文案</button>
+            <button class="btn primary sm" type="button" id="btnTextUpload">上传文案</button>
+            <button class="btn ghost sm" type="button" id="btnTextReset">恢复默认</button>
+            <input type="file" id="textFile" accept=".json,application/json" hidden>
+            <span class="spacer"></span>
+            <span class="hint" id="textStatus"></span>
+          </div>
+        </div>
+      </details>
     </section>
   </main>
 

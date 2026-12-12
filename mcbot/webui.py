@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 from mcbot import webauth
+from mcbot import messages as message_table
 from mcbot.auto_reply import AutoReplyEngine, parse_private_chat
 from mcbot.chat_command import ChatCommandService
 from mcbot.client import McBotClient
@@ -569,7 +570,7 @@ class BotManager:
             self._log("system", f"[{name}] 私聊回复失败：{exc}", name)
 
     def _handle_key_command(self, name: str, sender: str, content: str) -> bool:
-        """处理 get / xy 命令。返回是否已消费该消息。"""
+        """处理 get / xy / creat / listkey 命令。返回是否已消费该消息。"""
         return self.key_commands.handle(
             sender,
             content,
@@ -800,6 +801,16 @@ class Handler(BaseHTTPRequestHandler):
             addr = (query.get("addr") or [""])[0]
             self._json(mgr.ping(addr))
             return
+        if path == "/api/messages":
+            if not self._require_auth():
+                return
+            self._json({
+                "ok": True,
+                "texts": message_table.effective(),
+                "defaults": dict(message_table.TEXTS),
+                "custom": message_table.has_override(),
+            })
+            return
         if path == "/login":
             if self._session_key():
                 self._redirect("/")
@@ -885,6 +896,18 @@ class Handler(BaseHTTPRequestHandler):
             self._json(mgr.update_config(data))
         elif path == "/api/auto-reply":
             self._json(mgr.update_auto_reply(data))
+        elif path == "/api/messages":
+            try:
+                warnings = message_table.save(data)
+            except ValueError as exc:
+                self._json({"error": str(exc)}, 400)
+                return
+            self._json({"ok": True, "warnings": warnings,
+                        "texts": message_table.effective()})
+        elif path == "/api/messages/reset":
+            removed = message_table.reset()
+            self._json({"ok": True, "removed": removed,
+                        "texts": message_table.effective()})
         else:
             self._json({"error": "未知接口"}, 404)
 

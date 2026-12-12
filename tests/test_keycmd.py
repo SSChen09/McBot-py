@@ -1,0 +1,109 @@
+"""游戏内私聊密钥命令（get / xy / creat / listkey）的单元测试。"""
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from mcbot import keycmd, messages, webauth
+
+
+class ParseTests(unittest.TestCase):
+    def test_known_commands(self):
+        self.assertEqual(keycmd.parse_command("get"), ("get", ""))
+        self.assertEqual(keycmd.parse_command(" GET "), ("get", ""))
+        self.assertEqual(keycmd.parse_command("xy ABCD-EFGH-JKLM"),
+                         ("xy", "ABCD-EFGH-JKLM"))
+        self.assertEqual(keycmd.parse_command("creat"), ("creat", ""))
+        self.assertEqual(keycmd.parse_command("Create"), ("creat", ""))
+        self.assertEqual(keycmd.parse_command("listkey"), ("listkey", ""))
+
+    def test_unknown_commands(self):
+        self.assertIsNone(keycmd.parse_command("hello"))
+        self.assertIsNone(keycmd.parse_command("getaway"))
+        self.assertIsNone(keycmd.parse_command("creature"))
+        self.assertIsNone(keycmd.parse_command(""))
+
+
+class HandlerTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._old = webauth.AUTH_FILE
+        webauth.AUTH_FILE = Path(self._tmp.name) / "web_auth.json"
+        self.addCleanup(setattr, webauth, "AUTH_FILE", self._old)
+        self.replies = []
+
+    def make_handler(self, cooldown=0.0):
+        return keycmd.KeyCommandHandler(cooldown=cooldown)
+
+    def reply(self, text, log_text=""):
+        self.replies.append(text)
+
+    def test_no_masters_is_ignored_with_hint(self):
+        handled = self.make_handler().handle(
+            "Owner", "get", [], self.reply)
+        self.assertFalse(handled)
+        self.assertEqual(self.replies, [messages.text("keycmd.no_masters")])
+
+    def test_non_master_is_ignored(self):
+        handled = self.make_handler().handle(
+            "Stranger", "get", ["Owner"], self.reply)
+        self.assertFalse(handled)
+        self.assertEqual(self.replies, [])
+
+    def test_creat_generates_new_temporary_key(self):
+        webauth.set_permanent("my-permanent")
+        old = webauth.generate()
+        handled = self.make_handler().handle(
+            "Owner", "creat", ["Owner"], self.reply)
+        self.assertTrue(handled)
+        self.assertEqual(len(self.replies), 1)
+        record = webauth.current()
+        self.assertIsNotNone(record)
+        self.assertNotEqual(record["key"], old["key"])
+        self.assertIn(record["key"], self.replies[0])
+        self.assertFalse(webauth.validate(old["key"]))
+        self.assertTrue(webauth.validate("my-permanent"))
+
+    def test_create_alias(self):
+        handled = self.make_handler().handle(
+            "Owner", "create", ["Owner"], self.reply)
+        self.assertTrue(handled)
+        self.assertIsNotNone(webauth.current())
+
+    def test_listkey_shows_all_available_keys(self):
+        webauth.set_permanent("my-permanent")
+        record = webauth.generate()
+        handled = self.make_handler().handle(
+            "Owner", "listkey", ["Owner"], self.reply)
+        self.assertTrue(handled)
+        self.assertEqual(len(self.replies), 1)
+        self.assertIn(record["key"], self.replies[0])
+        self.assertIn("my-permanent", self.replies[0])
+
+    def test_listkey_without_temporary_key(self):
+        webauth.set_permanent("my-permanent")
+        self.make_handler().handle("Owner", "listkey", ["Owner"], self.reply)
+        self.assertIn("my-permanent", self.replies[0])
+        self.assertNotIn("{", self.replies[0])
+
+    def test_listkey_without_any_key(self):
+        self.make_handler().handle("Owner", "listkey", ["Owner"], self.reply)
+        self.assertEqual(self.replies, [messages.text("keycmd.list_none")])
+
+    def test_cooldown_swallows_repeated_command(self):
+        handler = self.make_handler(cooldown=60.0)
+        handler.handle("Owner", "creat", ["Owner"], self.reply)
+        handler.handle("Owner", "creat", ["Owner"], self.reply)
+        self.assertEqual(len(self.replies), 1)
+
+    def test_xy_renews_temporary_key(self):
+        record = webauth.generate()
+        handled = self.make_handler().handle(
+            "Owner", f"xy {record['key']}", ["Owner"], self.reply)
+        self.assertTrue(handled)
+        self.assertIsNotNone(webauth.current())
+
+
+if __name__ == "__main__":
+    unittest.main()

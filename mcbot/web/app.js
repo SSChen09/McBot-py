@@ -520,6 +520,68 @@ async function saveReply(silent = false) {
   }
 }
 
+/* ------------------------------------------------------------ 游戏内文案 */
+async function refreshTextStatus() {
+  try {
+    const data = await api("/api/messages");
+    const count = Object.keys(data.texts || {}).length;
+    $("#textChip").textContent = data.custom ? "自定义文案" : "默认文案";
+    $("#textChip").classList.toggle("chip--ok", !!data.custom);
+    $("#textStatus").textContent = `共 ${count} 条${data.custom ? "（已自定义）" : ""}`;
+  } catch (_) {
+    /* 状态显示失败不影响主功能 */
+  }
+}
+
+async function downloadTexts() {
+  try {
+    const data = await api("/api/messages");
+    const body = JSON.stringify({ version: 1, texts: data.texts }, null, 2) + "\n";
+    const blob = new Blob([body], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "mcbot-messages.json";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast("文案表已下载，改好后点「上传文案」", "ok");
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function uploadTexts(file) {
+  if (!file) return;
+  let payload;
+  try {
+    payload = JSON.parse(await file.text());
+  } catch (err) {
+    toast("JSON 解析失败：" + err.message, "err");
+    return;
+  }
+  try {
+    const data = await post("/api/messages", payload);
+    const warnings = (data.warnings || []).join("；");
+    toast(warnings ? `文案已保存（${warnings}）` : "文案已保存并立即生效", "ok");
+    refreshTextStatus();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function resetTexts() {
+  if (!confirm("删除自定义文案并恢复默认文案？")) return;
+  try {
+    await post("/api/messages/reset", {});
+    toast("已恢复默认文案", "ok");
+    refreshTextStatus();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
 /* ------------------------------------------------------------------ 轮询 */
 async function poll() {
   if (state.pollBusy) return;
@@ -766,6 +828,19 @@ function bind() {
   });
   $("#btnSaveReply").addEventListener("click", () => saveReply(false));
   $("#masters").addEventListener("input", markReplyDirty);
+
+  $("#btnTextDownload").addEventListener("click", downloadTexts);
+  $("#btnTextUpload").addEventListener("click", () => $("#textFile").click());
+  $("#textFile").addEventListener("change", (event) => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    uploadTexts(file);
+  });
+  $("#btnTextReset").addEventListener("click", resetTexts);
+  $("#textCard").addEventListener("toggle", () => {
+    if ($("#textCard").open) refreshTextStatus();
+  });
+  refreshTextStatus();
 
   window.addEventListener("beforeunload", (event) => {
     if (state.replyDirty) {

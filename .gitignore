@@ -1,6 +1,6 @@
 config.json
 web_auth.json
-home.json
 logs/
 __pycache__/
 *.pyc
+messages.json
