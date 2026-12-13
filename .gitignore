@@ -8,3 +8,4 @@ downloads/
 _update_staging/
 backups/
 .update_state.json
+.vscode/settings.json
