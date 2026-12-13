@@ -31,6 +31,8 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 from mcbot import webauth
+from mcbot import chat_text
+from mcbot import serverstats
 from mcbot import messages as message_table
 from mcbot.auto_reply import AutoReplyEngine, parse_private_chat
 from mcbot.chat_command import ChatCommandService
@@ -206,10 +208,13 @@ class BotManager:
         with self._lock:
             accounts = []
             online = 0
+            first_client = None
             for a in self._accounts:
                 c = a.client
                 if a.status == "在线":
                     online += 1
+                    if first_client is None:
+                        first_client = c
                 accounts.append({
                     "name": a.name,
                     "status": a.status,
@@ -232,10 +237,17 @@ class BotManager:
                 "auto_respawn": bool(self.config.get("auto_respawn", True)),
             }
             reply = self.auto_reply.to_dict()
+        perf = (first_client.server_stats.snapshot()
+                if first_client is not None
+                else {"tps": None, "mspt": None})
         return {
             "ok": True,
-            "stats": {"online": online, "total": len(accounts),
-                      "addr": cfg["addr"], "seq": self._seq},
+            "stats": {
+                "online": online, "total": len(accounts),
+                "addr": cfg["addr"], "seq": self._seq,
+                "latency": first_client.latency_ms if first_client else None,
+                "tps": perf.get("tps"), "mspt": perf.get("mspt"),
+            },
             "accounts": accounts,
             "config": cfg,
             "auto_reply": reply,
@@ -562,15 +574,28 @@ class BotManager:
         if client is None or not client.running:
             return
         try:
-            client.send_command(f"tell {sender} {message}")
+            commands = chat_text.private_commands(sender, message)
+            for command in commands:
+                client.send_command(command)
+            shown = log_text or message
+            if len(commands) > 1:
+                shown += f"（分 {len(commands)} 条发送）"
             self._log(
                 "system",
-                f"[{name}] 🔏 私聊回复 {sender}：{log_text or message}", name)
+                f"[{name}] 🔏 私聊回复 {sender}：{shown}", name)
         except Exception as exc:
             self._log("system", f"[{name}] 私聊回复失败：{exc}", name)
 
     def _handle_key_command(self, name: str, sender: str, content: str) -> bool:
-        """处理 get / xy / creat / listkey 命令。返回是否已消费该消息。"""
+        """处理 get / xy / creat / listkey / help / info 命令。返回是否已消费该消息。"""
+        def status_text() -> str:
+            with self._lock:
+                acc = self._by_name.get(name)
+                client = acc.client if acc else None
+            if client is None or not client.running:
+                raise RuntimeError("账号不在线")
+            return serverstats.format_info(client)
+
         return self.key_commands.handle(
             sender,
             content,
@@ -578,6 +603,7 @@ class BotManager:
             reply=lambda text, log_text="": self._reply_private(
                 name, sender, text, log_text),
             log=lambda text: self._log("system", f"[{name}] {text}", name),
+            status_provider=status_text,
         )
 
     def _send_command_to(self, name: str, command: str) -> None:

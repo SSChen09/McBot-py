@@ -47,6 +47,16 @@ function debounce(fn, delay) {
   };
 }
 
+function setLiveText(selector, text) {
+  const el = $(selector);
+  if (!el || el.textContent === text) return;
+  el.textContent = text;
+  if (text === "--") return;
+  el.classList.remove("pulse");
+  void el.offsetWidth;
+  el.classList.add("pulse");
+}
+
 function hueOf(name) {
   let sum = 0;
   for (const ch of name) sum = (sum + ch.codePointAt(0)) % 360;
@@ -79,7 +89,32 @@ const state = {
   keyTimer: null,
   permanent: false,
   permLoaded: false,
+  view: "overview",
 };
+
+const VIEW_META = {
+  overview: ["总览", "账号、线路与运行状态"],
+  accounts: ["账号", "账号列表、批量操作与运行参数"],
+  console: ["控制台", "实时日志与指令通道"],
+  automation: ["回复与文案", "私聊规则与游戏内文案设置"],
+};
+
+function switchView(name) {
+  if (!VIEW_META[name]) return;
+  state.view = name;
+  for (const btn of $$("#nav .nav-item")) {
+    btn.classList.toggle("active", btn.dataset.view === name);
+  }
+  for (const view of $$(".view")) {
+    view.classList.toggle("active", view.dataset.view === name);
+  }
+  const [title, sub] = VIEW_META[name];
+  $("#pageTitle").textContent = title;
+  $("#pageSub").textContent = sub;
+  if (name === "overview") renderOverviewLog();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
 
 /* ------------------------------------------------------------------ 登录密钥 */
 function renderKeyTime() {
@@ -279,6 +314,8 @@ function updateCounts() {
   const total = state.accounts.length;
   const selected = state.selected.size;
   $("#selectedChip").textContent = `已选 ${selected} / ${total}`;
+  $("#ovSelected").textContent = String(selected);
+  $("#ovTotal").textContent = String(total);
 }
 
 function updateStats(stats) {
@@ -288,12 +325,21 @@ function updateStats(stats) {
   const pillDot = pill.querySelector(".dot");
   pillDot.className = "dot " + (stats.online > 0 ? "dot--on" : "dot--off");
 
+  $("#ovOnline").textContent = String(stats.online || 0);
+  setLiveText("#ovPing", stats.latency != null ? `${stats.latency} ms` : "--");
+  setLiveText("#ovTps", stats.tps != null ? Number(stats.tps).toFixed(1) : "--");
+  setLiveText("#ovMspt", stats.mspt != null ? `${Math.round(stats.mspt)} ms` : "--");
+  $("#heroOnline").textContent = String(stats.online || 0);
+  $("#sidebarOnline").textContent = `在线 ${stats.online || 0} / ${stats.total || 0}`;
+  $("#sidebarDot").className = "dot " + (stats.online > 0 ? "dot--on" : "dot--off");
+
   const addr = stats.addr || (state.config && state.config.addr) || "";
   const dot = $("#serverDot");
   dot.className = "dot " + (stats.online > 0 ? "dot--on" : "dot--off");
   $("#serverText").textContent = addr
     ? `${addr} · ${stats.online} 个账号在线`
     : "未连接服务器 · 离线模式";
+  $("#ovAddr").textContent = addr || "未设置服务器";
   $("#footerAddr").textContent = addr || "—";
 }
 
@@ -382,7 +428,7 @@ function makeLogLine(log) {
   row.className = "l " + classify(log);
   const time = document.createElement("span");
   time.className = "t";
-  time.textContent = log.ts || "";
+  time.textContent = (log.ts || "").replace(/^\d{4}-/, "");
   const msg = document.createElement("span");
   msg.className = "m";
   msg.textContent = log.text || "";
@@ -398,7 +444,10 @@ function appendLogs(logs) {
   for (const log of logs) {
     state.logs.push(log);
     state.lastSeq = Math.max(state.lastSeq, log.seq);
-    if (logVisible(log)) box.appendChild(makeLogLine(log));
+    if (logVisible(log)) {
+      box.appendChild(makeLogLine(log));
+      appendOverviewLog(log);
+    }
   }
   if (state.logs.length > 1200) state.logs.splice(0, state.logs.length - 1200);
 
@@ -417,6 +466,30 @@ function renderLog() {
   box.appendChild(frag);
   box.scrollTop = box.scrollHeight;
   $("#logCount").textContent = `${state.logs.length} 条`;
+}
+
+function appendOverviewLog(log) {
+  const box = $("#ovLog");
+  if (!box) return;
+  const row = document.createElement("div");
+  row.className = "ov-line " + classify(log);
+  const time = document.createElement("span");
+  time.className = "ov-time";
+  time.textContent = (log.ts || "").replace(/^\d{4}-/, "");
+  const msg = document.createElement("span");
+  msg.className = "ov-msg";
+  msg.textContent = log.text || "";
+  row.append(time, msg);
+  box.appendChild(row);
+  while (box.childElementCount > 16) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+}
+
+function renderOverviewLog() {
+  const box = $("#ovLog");
+  if (!box) return;
+  box.innerHTML = "";
+  for (const log of state.logs.slice(-16)) appendOverviewLog(log);
 }
 
 /* ------------------------------------------------------------------ 渲染：自动回复 */
@@ -597,6 +670,7 @@ async function poll() {
       state.lastSeq = 0;
       state.logs = [];
       $("#log").innerHTML = "";
+      $("#ovLog").innerHTML = "";
     }
     state.accounts = data.accounts || [];
     renderAccounts();
@@ -725,6 +799,22 @@ async function ping() {
 
 /* ------------------------------------------------------------------ 事件 */
 function bind() {
+  $("#nav").addEventListener("click", (event) => {
+    const button = event.target.closest(".nav-item[data-view]");
+    if (button) switchView(button.dataset.view);
+  });
+  for (const button of $$("[data-goto]")) {
+    button.addEventListener("click", () => switchView(button.dataset.goto));
+  }
+  $("#btnHeroConnect").addEventListener("click", () => {
+    if (!state.selected.size) {
+      toast("还没有勾选账号，先到「账号」页选择", "err");
+      switchView("accounts");
+      return;
+    }
+    connectSelected();
+  });
+
   $("#btnRefresh").addEventListener("click", async () => {
     await poll();
     toast("状态已刷新");
@@ -797,6 +887,7 @@ function bind() {
   $("#btnClear").addEventListener("click", () => {
     state.logs = [];
     $("#log").innerHTML = "";
+    $("#ovLog").innerHTML = "";
     $("#logCount").textContent = "0 条";
   });
 

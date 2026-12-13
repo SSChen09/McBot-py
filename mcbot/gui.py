@@ -1,7 +1,7 @@
 """MC 多开机器人 —— Qt6 图形界面（PySide6），真实连接逻辑。
 
-界面：顶栏状态、左侧账号列表（勾选/状态点/分类标签）、右侧操作参数 /
-命令发送 / 运行选项 / 控制台输出，底部信息栏。
+界面：左侧导航 + 页面栈（总览 / 账号 / 控制台 / 自动回复 / 文案 / 更新 /
+设置），底部固定命令条与状态栏；总览展示在线统计、服务器线路与实时动态。
 
 连接：每个账号对应一个 McBotClient（离线模式），上线所选按上号间隔
 逐个连接；聊天实时进入控制台；掉线可自动重连；密码非空时连接成功后
@@ -37,6 +37,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -49,11 +50,13 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSpinBox,
     QSplitter,
+    QStackedWidget,
     QStyle,
     QStyleOptionButton,
     QTableWidget,
@@ -62,6 +65,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mcbot import __version__ as _APP_VERSION
+from mcbot import chat_text
+from mcbot import serverstats
+from mcbot import updater as update_service
 from mcbot.client import McBotClient
 from mcbot import webauth, webui
 from mcbot.auto_reply import AutoReplyEngine, ReplyRule, parse_private_chat
@@ -152,19 +159,16 @@ def make_vsep(height: int = 14) -> QFrame:
 
 
 def make_app_icon(size: int = 64) -> QIcon:
-    """用渐变圆角方块 + MC 字样生成窗口图标，避免额外图片资源。"""
+    """用纯色圆角方块 + MC 字样生成窗口图标，避免额外图片资源。"""
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    gradient = QLinearGradient(0, 0, size, size)
-    gradient.setColorAt(0.0, QColor(C_BLUE))
-    gradient.setColorAt(1.0, QColor("#8b5cf6"))
-    painter.setBrush(gradient)
+    painter.setBrush(QColor("#3f6685"))
     painter.setPen(Qt.PenStyle.NoPen)
-    radius = size * 0.28
+    radius = size * 0.16
     painter.drawRoundedRect(0, 0, size, size, radius, radius)
-    painter.setPen(QColor("white"))
+    painter.setPen(QColor("#f2f5f8"))
     font = QFont("Microsoft YaHei UI")
     font.setPixelSize(int(size * 0.34))
     font.setBold(True)
@@ -343,6 +347,7 @@ class MainWindow(QWidget):
         self._log_lines: List[tuple] = []          # (seq, kind, text, 时间戳, 账号)
         self._log_seq = 0                          # 单调递增日志序号（Web 增量拉取）
         self._console_mode = "console"             # console=全部 | monitor=聊天
+        self.web_url = ""                          # 本地 Web 控制台地址（启动后填充）
 
         # 自动回复引擎（私聊检测 + 规则执行 + 主人权限）
         self.auto_reply = AutoReplyEngine()
@@ -376,6 +381,15 @@ class MainWindow(QWidget):
         self.bridge.teleported.connect(
             self.teleport.on_teleport, Qt.QueuedConnection)
 
+        # 在线更新 / 热重载服务：网络请求全部在后台线程，界面只轮询状态
+        self.updater = update_service.UpdateService(
+            Path(__file__).resolve().parent.parent,
+            _APP_VERSION,
+            auto_check=True,
+            on_log=lambda text: self.bridge.log.emit("system", text, ""),
+            restart_callback=self._restart_app,
+        )
+
         self._build_ui()
         self.setStyleSheet(STYLE)
         self._refresh_counters()
@@ -388,74 +402,168 @@ class MainWindow(QWidget):
         self._status_timer.start()
         self._refresh_status()
 
-    # ---- UI 搭建 ----
+        # 更新状态轮询：进度、按钮可用性与检查结果
+        self._update_timer = QTimer(self)
+        self._update_timer.setInterval(800)
+        self._update_timer.timeout.connect(self._refresh_update_page)
+        self._update_timer.start()
+        self._refresh_update_page()
+
+    # ---- UI 搭建 ----------------------------------------------------------
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 10)
-        root.setSpacing(12)
+        """侧边导航 + 页面栈 + 全局命令条，替换原先的单页三栏布局。"""
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        root.addWidget(self._build_header())
+        root.addWidget(self._build_sidebar())
 
-        # 左右两栏用可拖动分割条，自适应窗口大小
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setChildrenCollapsible(False)
-        splitter.setHandleWidth(8)
-        splitter.addWidget(self._build_account_panel())
-        # 右栏：内容可滚动，底部命令条固定
-        right = QWidget()
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(0, 0, 0, 0)
-        rl.setSpacing(10)
-        rl.addWidget(self._build_right_scroll(), 1)
-        rl.addWidget(self._build_cmdbar())
-        splitter.addWidget(right)
-        splitter.setStretchFactor(0, 42)
-        splitter.setStretchFactor(1, 58)
-        splitter.setSizes([580, 780])
-        root.addWidget(splitter, 1)
+        content = QWidget()
+        content.setObjectName("page")
+        cl = QVBoxLayout(content)
+        cl.setContentsMargins(18, 14, 18, 10)
+        cl.setSpacing(12)
 
-        root.addWidget(self._build_statusbar())
+        cl.addWidget(self._build_topbar())
 
-    def _build_right_scroll(self) -> QScrollArea:
-        """右栏放进滚动区：窗口较矮时整栏滚动，避免卡片互相挤压。"""
-        view = QScrollArea()
-        view.setObjectName("rightScroll")
-        view.setWidgetResizable(True)
-        view.setFrameShape(QFrame.Shape.NoFrame)
-        view.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        view.setWidget(self._build_right_panel())
-        return view
+        self.stack = QStackedWidget()
+        self.pages: Dict[str, QWidget] = {}
+        self._add_page("dashboard", "总览", "在线状态、服务器线路与实时动态",
+                       self._build_dashboard())
+        self._add_page("accounts", "账号", "添加账号、批量上下线与运行参数",
+                       self._build_accounts_page())
+        self._add_page("console", "控制台", "全部日志与聊天监控",
+                       self._build_console_page())
+        self._add_page("auto", "自动回复", "私聊关键词、主人名单与回复规则",
+                       self._build_auto_page())
+        self._add_page("messages", "文案", "机器人游戏内回复文案的下载、上传与恢复",
+                       self._build_messages_page())
+        self._add_page("update", "更新", "从 GitHub 检测、下载、安装并热重载",
+                       self._build_update_page())
+        self._add_page("settings", "设置", "Web 入口、配置、日志与更新选项",
+                       self._build_settings_page())
+        cl.addWidget(self.stack, 1)
 
-    def _build_header(self) -> QFrame:
+        cl.addWidget(self._build_cmdbar())
+        cl.addWidget(self._build_statusbar())
+        root.addWidget(content, 1)
+
+        self._go_page("dashboard")
+
+    def _build_sidebar(self) -> QFrame:
+        side = QFrame()
+        side.setObjectName("sidebar")
+        side.setFixedWidth(226)
+        lay = QVBoxLayout(side)
+        lay.setContentsMargins(14, 18, 14, 14)
+        lay.setSpacing(14)
+
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(10)
+        mark = QLabel("MC")
+        mark.setObjectName("brandMark")
+        mark.setFixedSize(36, 36)
+        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        brand_row.addWidget(mark)
+        names = QVBoxLayout()
+        names.setSpacing(1)
+        name = QLabel("McBot")
+        name.setObjectName("brandName")
+        names.addWidget(name)
+        sub = QLabel("Minecraft 多账号控制台")
+        sub.setObjectName("brandSub")
+        names.addWidget(sub)
+        brand_row.addLayout(names)
+        brand_row.addStretch(1)
+        lay.addLayout(brand_row)
+
+        hint = QLabel("导航")
+        hint.setObjectName("navHint")
+        lay.addWidget(hint)
+
+        nav_group = QFrame()
+        nav_group.setObjectName("navGroup")
+        nav_lay = QVBoxLayout(nav_group)
+        nav_lay.setContentsMargins(6, 6, 6, 6)
+        nav_lay.setSpacing(2)
+
+        self._nav_group = QButtonGroup(self)
+        self._nav_group.setExclusive(True)
+        self.nav_buttons: Dict[str, QPushButton] = {}
+        entries = [
+            ("dashboard", "总览", "运行概览与实时动态"),
+            ("accounts", "账号", "账号列表与运行参数"),
+            ("console", "控制台", "完整日志与聊天监控"),
+            ("auto", "自动回复", "私聊回复与主人名单"),
+            ("messages", "文案", "游戏内回复文案管理"),
+            ("update", "更新", "检查、下载与热重载"),
+            ("settings", "设置", "Web 入口与保存配置"),
+        ]
+        for key, text, tip in entries:
+            btn = QPushButton(text)
+            btn.setObjectName("nav")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(tip)
+            btn.clicked.connect(lambda _=False, k=key: self._go_page(k))
+            self._nav_group.addButton(btn)
+            self.nav_buttons[key] = btn
+            nav_lay.addWidget(btn)
+        lay.addWidget(nav_group)
+
+        lay.addStretch(1)
+
+        foot = QFrame()
+        foot.setObjectName("sideFoot")
+        fl = QVBoxLayout(foot)
+        fl.setContentsMargins(11, 9, 11, 9)
+        fl.setSpacing(5)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.side_dot = make_dot("#4c5a6d", 7)
+        row.addWidget(self.side_dot)
+        self.side_online = QLabel("在线 0 / 0")
+        self.side_online.setObjectName("sideValue")
+        row.addWidget(self.side_online)
+        row.addStretch(1)
+        fl.addLayout(row)
+        mini = QLabel("多账号 · 自动重连 · Web 控制")
+        mini.setObjectName("sideMini")
+        fl.addWidget(mini)
+        fl.addWidget(self._divider())
+        self.side_version = QLabel(f"版本 {_APP_VERSION}")
+        self.side_version.setObjectName("sideMini")
+        fl.addWidget(self.side_version)
+        lay.addWidget(foot)
+
+        return side
+
+    def _build_topbar(self) -> QFrame:
         bar = QFrame()
-        bar.setObjectName("header")
+        bar.setObjectName("topbar")
         lay = QHBoxLayout(bar)
-        lay.setContentsMargins(16, 10, 14, 10)
-        lay.setSpacing(12)
-
-        brand = QLabel("MC")
-        brand.setObjectName("brand")
-        brand.setFixedSize(40, 40)
-        brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(brand)
+        lay.setContentsMargins(18, 10, 12, 10)
+        lay.setSpacing(10)
 
         titles = QVBoxLayout()
-        titles.setContentsMargins(0, 0, 0, 0)
         titles.setSpacing(1)
-        title = QLabel("MC 多开机器人")
-        title.setObjectName("title")
-        titles.addWidget(title)
-        self.header_addr = QLabel("未连接服务器 · 离线模式")
-        self.header_addr.setObjectName("subtitle")
-        titles.addWidget(self.header_addr)
+        self.page_title = QLabel("总览")
+        self.page_title.setObjectName("pageTitle")
+        titles.addWidget(self.page_title)
+        self.page_sub = QLabel("在线状态、服务器线路与实时动态")
+        self.page_sub.setObjectName("pageSub")
+        titles.addWidget(self.page_sub)
         lay.addLayout(titles)
         lay.addStretch(1)
+
+        self.header_addr = QLabel("未连接服务器 · 离线模式")
+        self.header_addr.setObjectName("cardHint")
+        lay.addWidget(self.header_addr)
 
         self.status_chip = QFrame()
         self.status_chip.setObjectName("chip")
         chip_lay = QHBoxLayout(self.status_chip)
-        chip_lay.setContentsMargins(8, 3, 10, 3)
+        chip_lay.setContentsMargins(10, 4, 12, 4)
         chip_lay.setSpacing(6)
         self.header_dot = make_dot("#4c5a6d", 7)
         self.pill_online = QLabel("在线 0/0")
@@ -464,51 +572,694 @@ class MainWindow(QWidget):
         chip_lay.addWidget(self.pill_online)
         lay.addWidget(self.status_chip)
 
-        lay.addSpacing(4)
-        btn_stop = QPushButton("■ 停止")
+        btn_web = QPushButton("Web")
+        btn_web.setObjectName("ghost")
+        btn_web.setToolTip("在浏览器中打开 Web 控制台")
+        btn_web.clicked.connect(self._open_web)
+        lay.addWidget(btn_web)
+
+        btn_stop = QPushButton("停止")
         btn_stop.setObjectName("danger")
         btn_stop.setToolTip("断开所有在线账号")
         btn_stop.clicked.connect(self.stop_all)
         lay.addWidget(btn_stop)
 
-        btn_refresh = QPushButton("↻ 刷新")
+        btn_refresh = QPushButton("刷新")
         btn_refresh.setToolTip("刷新账号、勾选与在线统计")
         btn_refresh.clicked.connect(self.refresh_status)
         lay.addWidget(btn_refresh)
-
-        btn_web_key = QPushButton("Web 密钥")
-        btn_web_key.setObjectName("ghost")
-        btn_web_key.setToolTip("生成或查看 Web 控制台的登录密钥（临时 10 分钟，可设永久密钥）")
-        btn_web_key.clicked.connect(self.show_web_key)
-        lay.addWidget(btn_web_key)
-
-        btn_messages = QPushButton("文案")
-        btn_messages.setObjectName("ghost")
-        btn_messages.setToolTip("下载 / 上传 / 恢复机器人游戏内回复文案（mcbot/messages.py）")
-        btn_messages.clicked.connect(self.show_message_editor)
-        lay.addWidget(btn_messages)
-
-        btn_save_cfg = QPushButton("保存配置")
-        btn_save_cfg.setToolTip("把当前账号、线路与选项写入 config.json")
-        btn_save_cfg.clicked.connect(self.save_config)
-        lay.addWidget(btn_save_cfg)
         return bar
+
+    def _add_page(self, key: str, title: str, subtitle: str,
+                  widget: QWidget) -> None:
+        widget.setObjectName("page")
+        self.pages[key] = widget
+        self.stack.addWidget(widget)
+
+    def _go_page(self, key: str) -> None:
+        widget = self.pages.get(key)
+        if widget is None:
+            return
+        self.stack.setCurrentWidget(widget)
+        if key in self.nav_buttons:
+            self.nav_buttons[key].setChecked(True)
+        titles = {
+            "dashboard": ("总览", "在线状态、服务器线路与实时动态"),
+            "accounts": ("账号", "添加账号、批量上下线与运行参数"),
+            "console": ("控制台", "全部日志与聊天监控"),
+            "auto": ("自动回复", "私聊关键词、主人名单与回复规则"),
+            "messages": ("文案", "游戏端回复文案的下载、上传与恢复"),
+            "update": ("更新", "从 GitHub 检测、下载、安装并热重载"),
+            "settings": ("设置", "Web 入口、配置、日志与更新选项"),
+        }
+        title, sub = titles.get(key, ("", ""))
+        self.page_title.setText(title)
+        self.page_sub.setText(sub)
+        if key == "update":
+            self._refresh_update_page()
+
+    def _open_web(self) -> None:
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+        url = self.web_url.strip()
+        if not url:
+            QMessageBox.information(self, "Web 控制台", "Web 控制台未启动，请用 --no-web 以外的参数启动。")
+            return
+        QDesktopServices.openUrl(QUrl(url))
+
+    def _scroll_page(self, inner: QWidget) -> QScrollArea:
+        view = QScrollArea()
+        view.setWidgetResizable(True)
+        view.setFrameShape(QFrame.Shape.NoFrame)
+        view.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        view.setWidget(inner)
+        return view
+
+    def _build_dashboard(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("page")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+
+        hero = QFrame()
+        hero.setObjectName("hero")
+        hl = QHBoxLayout(hero)
+        hl.setContentsMargins(24, 20, 24, 20)
+        hl.setSpacing(20)
+
+        left = QVBoxLayout()
+        left.setSpacing(5)
+        title = QLabel("账号运行概览")
+        title.setObjectName("heroTitle")
+        left.addWidget(title)
+        sub = QLabel("在线状态、服务器线路与最近活动集中显示。")
+        sub.setObjectName("heroSub")
+        sub.setWordWrap(True)
+        left.addWidget(sub)
+        left.addSpacing(4)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        btn_online = QPushButton("上线所选")
+        btn_online.setObjectName("primary")
+        btn_online.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_online.clicked.connect(self.online_selected)
+        actions.addWidget(btn_online)
+        btn_accounts = QPushButton("管理账号")
+        btn_accounts.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_accounts.clicked.connect(lambda: self._go_page("accounts"))
+        actions.addWidget(btn_accounts)
+        btn_stop = QPushButton("全部停止")
+        btn_stop.setObjectName("danger")
+        btn_stop.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_stop.clicked.connect(self.stop_all)
+        actions.addWidget(btn_stop)
+        actions.addStretch(1)
+        left.addLayout(actions)
+        hl.addLayout(left, 3)
+
+        right = QVBoxLayout()
+        right.setSpacing(0)
+        right.addStretch(1)
+        self.hero_online = QLabel("0")
+        self.hero_online.setObjectName("updateBig")
+        self.hero_online.setAlignment(Qt.AlignmentFlag.AlignRight)
+        right.addWidget(self.hero_online)
+        cap = QLabel("当前在线 / 全部账号")
+        cap.setObjectName("heroSub")
+        cap.setAlignment(Qt.AlignmentFlag.AlignRight)
+        right.addWidget(cap)
+        right.addStretch(1)
+        hl.addLayout(right, 1)
+        lay.addWidget(hero)
+
+        stats = QHBoxLayout()
+        stats.setSpacing(10)
+        self.stat_online = self._build_stat_card("在线账号", "0", "实时连接")
+        self.stat_total = self._build_stat_card("账号总数", "0", "本地配置")
+        self.stat_checked = self._build_stat_card("已勾选", "0", "待批量操作")
+        self.stat_ping = self._build_stat_card("延迟", "--", "线路 RTT")
+        self.stat_tps = self._build_stat_card("服务器 TPS", "--", "世界时间估算")
+        self.stat_mspt = self._build_stat_card("服务器 MSPT", "--", "按 TPS 估算")
+        for card in (self.stat_online, self.stat_total, self.stat_checked,
+                     self.stat_ping, self.stat_tps, self.stat_mspt):
+            stats.addWidget(card)
+        lay.addLayout(stats)
+
+        lower = QHBoxLayout()
+        lower.setSpacing(12)
+        lower.addWidget(self._build_line_card(), 3)
+        lower.addWidget(self._build_activity_card(), 4)
+        lay.addLayout(lower, 1)
+        return page
+
+    def _build_stat_card(self, label: str, value: str, foot: str) -> QFrame:
+        card = QFrame()
+        card.setObjectName("statCard")
+        card.setMinimumHeight(82)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(14, 10, 14, 10)
+        lay.setSpacing(1)
+        label_label = QLabel(label)
+        label_label.setObjectName("statLabel")
+        lay.addWidget(label_label)
+        value_label = QLabel(value)
+        value_label.setObjectName("statValue")
+        lay.addWidget(value_label)
+        foot_label = QLabel(foot)
+        foot_label.setObjectName("statFoot")
+        lay.addWidget(foot_label)
+        lay.addStretch(1)
+        card.value_label = value_label
+        return card
+
+    def _build_line_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("panel")
+        lc = QVBoxLayout(card)
+        lc.setContentsMargins(16, 14, 16, 14)
+        lc.setSpacing(10)
+
+        lh = QHBoxLayout()
+        lh.setSpacing(8)
+        lh.addWidget(self._card_title("服务器线路"))
+        lh.addWidget(self._card_hint("保存 4 条线路，测速后再上线"))
+        lh.addStretch(1)
+        self.line_hint = QLabel("")
+        self.line_hint.setObjectName("lineHint")
+        lh.addWidget(self.line_hint)
+        lc.addLayout(lh)
+
+        line_row = QHBoxLayout()
+        line_row.setSpacing(6)
+        line_row.addWidget(self._form_label("线路"))
+        self.line_buttons: List[QPushButton] = []
+        for i in range(1, 5):
+            btn = QPushButton(str(i))
+            btn.setObjectName("line-btn")
+            btn.setCheckable(True)
+            btn.setFixedSize(32, 32)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _, idx=i: self._select_line(idx))
+            self.line_buttons.append(btn)
+            line_row.addWidget(btn)
+        self.input_addr = QLineEdit()
+        self.input_addr.setPlaceholderText("服务器地址，如 mc.example.com:25565")
+        self.input_addr.setMinimumWidth(160)
+        line_row.addWidget(self.input_addr, 1)
+        lc.addLayout(line_row)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_ping = QPushButton("测速")
+        btn_ping.setObjectName("primary")
+        btn_ping.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_ping.clicked.connect(self.ping_line)
+        btn_row.addWidget(btn_ping)
+        btn_save = QPushButton("保存线路")
+        btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_save.clicked.connect(self.save_line)
+        btn_row.addWidget(btn_save)
+        btn_row.addStretch(1)
+        lc.addLayout(btn_row)
+        lc.addStretch(1)
+        self.line_buttons[self.current_line - 1].setChecked(True)
+        return card
+
+    def _build_activity_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("panel")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+
+        head = QHBoxLayout()
+        head.addWidget(self._card_title("实时动态"))
+        head.addWidget(self._card_hint("最近日志与聊天"))
+        head.addStretch(1)
+        btn_console = QPushButton("打开控制台")
+        btn_console.setObjectName("ghost")
+        btn_console.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_console.clicked.connect(lambda: self._go_page("console"))
+        head.addWidget(btn_console)
+        lay.addLayout(head)
+
+        self.console_mini = QPlainTextEdit()
+        self.console_mini.setObjectName("consoleMini")
+        self.console_mini.setReadOnly(True)
+        self.console_mini.setMaximumBlockCount(400)
+        self.console_mini.setMinimumHeight(160)
+        lay.addWidget(self.console_mini, 1)
+        return card
+
+    def _build_accounts_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("page")
+        lay = QHBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+        lay.addWidget(self._build_account_panel(), 3)
+
+        right = QVBoxLayout()
+        right.setSpacing(12)
+        right.addWidget(self._build_run_card())
+        right.addWidget(self._build_tips_card(), 1)
+        lay.addLayout(right, 2)
+        return page
+
+    def _build_run_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("panel")
+        ac = QVBoxLayout(card)
+        ac.setContentsMargins(16, 14, 16, 14)
+        ac.setSpacing(10)
+
+        ah = QHBoxLayout()
+        ah.addWidget(self._card_title("账号与运行"))
+        ah.addWidget(self._card_hint("点选立即生效"))
+        ah.addStretch(1)
+        ac.addLayout(ah)
+
+        add_row = QHBoxLayout()
+        add_row.setSpacing(8)
+        self.input_name = QLineEdit()
+        self.input_name.setPlaceholderText("账号名")
+        add_row.addWidget(self.input_name, 1)
+        self.input_pwd = QLineEdit()
+        self.input_pwd.setPlaceholderText("密码（可留空）")
+        self.input_pwd.setEchoMode(QLineEdit.Password)
+        add_row.addWidget(self.input_pwd, 1)
+        ac.addLayout(add_row)
+        btn_add = QPushButton("＋ 添加账号")
+        btn_add.setObjectName("primary")
+        btn_add.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_add.clicked.connect(self.add_account)
+        ac.addWidget(btn_add)
+
+        ac.addWidget(self._divider())
+
+        opt_row = QHBoxLayout()
+        opt_row.setSpacing(10)
+        self.cb_reconnect = CheckableBox("自动重连")
+        self.cb_reconnect.setChecked(True)
+        self.cb_reconnect.setToolTip("账号意外断开后，5 秒后自动重新连接")
+        opt_row.addWidget(self.cb_reconnect)
+        self.cb_login = CheckableBox("自动 /login")
+        self.cb_login.setChecked(True)
+        self.cb_login.setToolTip("进入服务器 3 秒后，用该账号密码自动发送 /login")
+        opt_row.addWidget(self.cb_login)
+        self.cb_respawn = CheckableBox("自动重生")
+        self.cb_respawn.setChecked(True)
+        self.cb_respawn.setToolTip("死亡后自动发送重生请求")
+        self.cb_respawn.toggled.connect(self._on_respawn_toggle)
+        opt_row.addWidget(self.cb_respawn)
+        ac.addLayout(opt_row)
+
+        gap_row = QHBoxLayout()
+        gap_row.setSpacing(8)
+        gap_row.addWidget(self._form_label("上号间隔"))
+        self.spin_gap = QSpinBox()
+        self.spin_gap.setRange(1, 300)
+        self.spin_gap.setSuffix(" 秒")
+        self.spin_gap.setFixedWidth(96)
+        gap_row.addWidget(self.spin_gap)
+        btn_gap = QPushButton("应用")
+        btn_gap.setObjectName("ghost")
+        btn_gap.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_gap.clicked.connect(
+            lambda: self.bridge.log.emit(
+                "system", f"[系统] 上号间隔已设为 {self.spin_gap.value()} 秒", ""))
+        gap_row.addWidget(btn_gap)
+        gap_row.addStretch(1)
+        ac.addLayout(gap_row)
+        return card
+
+    def _build_tips_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("card")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(6)
+        lay.addWidget(self._card_title("小提示"))
+        tips = [
+            "勾选账号后可批量上线 / 下线 / 删除。",
+            "连续失败会自动切换下一条线路，成功稳定后计数清零。",
+            "密码非空时，进入服务器 3 秒后自动发送 /login。",
+            "配置只会在点击「保存配置」后写入 config.json。",
+        ]
+        for tip in tips:
+            label = QLabel("·  " + tip)
+            label.setObjectName("cardHint")
+            label.setWordWrap(True)
+            lay.addWidget(label)
+        lay.addStretch(1)
+        return card
+
+    def _build_console_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("page")
+        lay = QHBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+        lay.addWidget(self._build_console_box(), 4)
+
+        side = QFrame()
+        side.setObjectName("panel")
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(16, 14, 16, 14)
+        sl.setSpacing(8)
+        sl.addWidget(self._card_title("快捷指令"))
+        sl.addWidget(self._card_hint("点击填入底部命令条，再按回车发送"))
+        commands = [
+            ("/list", "查看在线玩家"),
+            ("/tps", "查看服务器 TPS"),
+            ("/spawn", "回到出生点"),
+            ("/home", "返回家"),
+            ("get", "读取脚下坐标（私聊）"),
+            ("sethome", "设置传送点（私聊）"),
+        ]
+        for cmd, desc in commands:
+            btn = QPushButton(f"{cmd}    {desc}")
+            btn.setObjectName("ghost")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet("text-align: left; padding: 7px 10px;")
+            btn.clicked.connect(
+                lambda _=False, c=cmd: (self.input_cmd.setText(c),
+                                        self.input_cmd.setFocus()))
+            sl.addWidget(btn)
+        sl.addStretch(1)
+        note = QLabel("聊天监控只显示聊天与私聊，不显示系统连接日志。")
+        note.setObjectName("cardHint")
+        note.setWordWrap(True)
+        sl.addWidget(note)
+        lay.addWidget(side, 1)
+        return page
+
+    def _build_console_box(self) -> QFrame:
+        box = QFrame()
+        box.setObjectName("panel")
+        v = QVBoxLayout(box)
+        v.setContentsMargins(16, 14, 16, 14)
+        v.setSpacing(8)
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        head.addWidget(self._card_title("控制台"))
+        self.console_count = QLabel("0 条")
+        self.console_count.setObjectName("countChip")
+        head.addWidget(self.console_count)
+        head.addStretch(1)
+        self.btn_mode_all = QPushButton("全部日志")
+        self.btn_mode_all.setObjectName("mode-checked")
+        self.btn_mode_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_mode_chat = QPushButton("聊天监控")
+        self.btn_mode_chat.setObjectName("mode")
+        self.btn_mode_chat.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_mode_all.clicked.connect(
+            lambda: self._switch_mode("console", self.btn_mode_all,
+                                      self.btn_mode_chat))
+        self.btn_mode_chat.clicked.connect(
+            lambda: self._switch_mode("monitor", self.btn_mode_chat,
+                                      self.btn_mode_all))
+        head.addWidget(self.btn_mode_all)
+        head.addWidget(self.btn_mode_chat)
+        v.addLayout(head)
+
+        self.console = QPlainTextEdit()
+        self.console.setObjectName("console")
+        self.console.setReadOnly(True)
+        self.console.setMaximumBlockCount(3000)
+        self.console.setMinimumHeight(200)
+        v.addWidget(self.console, 1)
+        return box
+
+    def _build_auto_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("page")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+        lay.addWidget(self._build_auto_reply(), 1)
+        return page
+
+    def _build_messages_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("page")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+
+        head = QFrame()
+        head.setObjectName("panel")
+        hl = QVBoxLayout(head)
+        hl.setContentsMargins(18, 16, 18, 16)
+        hl.setSpacing(6)
+        hl.addWidget(self._card_title("游戏内回复文案"))
+        desc = QLabel(
+            "文案集中在 mcbot/messages.py 的文案表。先下载 JSON 编辑，再上传即可"
+            "立即生效；恢复默认会删除自定义覆盖。键名不能改，含换行的文案会被拒绝。")
+        desc.setObjectName("cardHint")
+        desc.setWordWrap(True)
+        hl.addWidget(desc)
+        self.message_status = QLabel("")
+        self.message_status.setObjectName("cardHint")
+        hl.addWidget(self.message_status)
+        row = QHBoxLayout()
+        for text, obj in (("下载文案", "primary"), ("上传文案", ""),
+                          ("恢复默认", "ghost")):
+            btn = QPushButton(text)
+            if obj:
+                btn.setObjectName(obj)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(self.show_message_editor)
+            row.addWidget(btn)
+        row.addStretch(1)
+        hl.addLayout(row)
+        lay.addWidget(head)
+
+        table_card = QFrame()
+        table_card.setObjectName("panel")
+        tl = QVBoxLayout(table_card)
+        tl.setContentsMargins(18, 14, 18, 14)
+        tl.setSpacing(8)
+        tl.addWidget(self._card_title("文案预览"))
+        self.message_table = QTableWidget(0, 2)
+        self.message_table.setHorizontalHeaderLabels(["键名", "当前内容"])
+        self.message_table.verticalHeader().setVisible(False)
+        self.message_table.setEditTriggers(
+            QTableWidget.EditTrigger.NoEditTriggers)
+        self.message_table.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows)
+        self.message_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents)
+        self.message_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.Stretch)
+        tl.addWidget(self.message_table, 1)
+        lay.addWidget(table_card, 1)
+        self._refresh_message_table()
+        return page
+
+    def _refresh_message_table(self) -> None:
+        if not hasattr(self, "message_table"):
+            return
+        texts = message_table.effective()
+        self.message_table.setRowCount(len(texts))
+        for row, (key, value) in enumerate(texts.items()):
+            self.message_table.setItem(row, 0, QTableWidgetItem(str(key)))
+            self.message_table.setItem(row, 1, QTableWidgetItem(str(value)))
+        total = len(texts)
+        if message_table.has_override():
+            self.message_status.setText(
+                f"共 {total} 条 · 已启用自定义文案（{message_table.OVERRIDE_FILE.name}）")
+        else:
+            self.message_status.setText(f"共 {total} 条 · 当前使用默认文案")
+
+    def _build_update_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("page")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+
+        hero = QFrame()
+        hero.setObjectName("updateHero")
+        hl = QHBoxLayout(hero)
+        hl.setContentsMargins(24, 20, 24, 18)
+        hl.setSpacing(20)
+        left = QVBoxLayout()
+        left.setSpacing(4)
+        kicker = QLabel("更新源：GitHub · SSChen09/McBot-py")
+        kicker.setObjectName("heroKicker")
+        left.addWidget(kicker)
+        title = QLabel("在线更新与热重载")
+        title.setObjectName("updateTitle")
+        left.addWidget(title)
+        sub = QLabel("先检测最新提交，再下载安装；仅改动可热更模块时无需重启。")
+        sub.setObjectName("updateSub")
+        sub.setWordWrap(True)
+        left.addWidget(sub)
+        hl.addLayout(left, 3)
+
+        right = QVBoxLayout()
+        right.setSpacing(2)
+        right.addStretch(1)
+        self.upd_status = QLabel("尚未检查")
+        self.upd_status.setObjectName("updateTitle")
+        self.upd_status.setAlignment(Qt.AlignmentFlag.AlignRight)
+        right.addWidget(self.upd_status)
+        self.upd_via = QLabel("")
+        self.upd_via.setObjectName("updateSub")
+        self.upd_via.setAlignment(Qt.AlignmentFlag.AlignRight)
+        right.addWidget(self.upd_via)
+        right.addStretch(1)
+        hl.addLayout(right, 2)
+        lay.addWidget(hero)
+
+        body = QHBoxLayout()
+        body.setSpacing(12)
+
+        info = QFrame()
+        info.setObjectName("panel")
+        il = QVBoxLayout(info)
+        il.setContentsMargins(18, 16, 18, 16)
+        il.setSpacing(9)
+        il.addWidget(self._card_title("版本信息"))
+        self.upd_current = QLabel("")
+        self.upd_latest = QLabel("")
+        self.upd_date = QLabel("")
+        self.upd_notes = QPlainTextEdit()
+        self.upd_notes.setObjectName("consoleMini")
+        self.upd_notes.setReadOnly(True)
+        self.upd_notes.setMaximumBlockCount(200)
+        self.upd_notes.setMinimumHeight(90)
+        self.upd_notes.setPlaceholderText(
+            "点击「检查更新」后，这里会显示最新提交的更新说明。")
+        for label in (self.upd_current, self.upd_latest, self.upd_date):
+            label.setObjectName("updateNote")
+            label.setWordWrap(True)
+            il.addWidget(label)
+        il.addWidget(self._form_label("更新说明"))
+        il.addWidget(self.upd_notes, 1)
+        self.upd_progress = QProgressBar()
+        self.upd_progress.setRange(0, 100)
+        self.upd_progress.setValue(0)
+        self.upd_progress.setFormat("%p%")
+        il.addWidget(self.upd_progress)
+        body.addWidget(info, 3)
+
+        actions = QFrame()
+        actions.setObjectName("panel")
+        al = QVBoxLayout(actions)
+        al.setContentsMargins(18, 16, 18, 16)
+        al.setSpacing(8)
+        al.addWidget(self._card_title("操作"))
+        self.btn_upd_check = QPushButton("检查更新")
+        self.btn_upd_check.setObjectName("primary")
+        self.btn_upd_download = QPushButton("⇩  下载更新包")
+        self.btn_upd_install = QPushButton("安装并热重载")
+        self.btn_upd_install.setObjectName("violet")
+        self.btn_upd_reload = QPushButton("♻  仅热重载模块")
+        self.btn_upd_restart = QPushButton("⟳  重启程序")
+        self.btn_upd_restart.setObjectName("danger")
+        for btn in (self.btn_upd_check, self.btn_upd_download,
+                    self.btn_upd_install, self.btn_upd_reload,
+                    self.btn_upd_restart):
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            al.addWidget(btn)
+        self.btn_upd_check.clicked.connect(lambda: self._check_update(True))
+        self.btn_upd_download.clicked.connect(self._download_update)
+        self.btn_upd_install.clicked.connect(self._install_update)
+        self.btn_upd_reload.clicked.connect(self._reload_update)
+        self.btn_upd_restart.clicked.connect(self._restart_update)
+        al.addStretch(1)
+        note = QLabel(
+            "下载优先直连 GitHub，失败后自动尝试 ghfast.top 等加速站点。"
+            "安装会先备份到 backups/，并保留 config.json、logs 与 .git。")
+        note.setObjectName("cardHint")
+        note.setWordWrap(True)
+        al.addWidget(note)
+        body.addWidget(actions, 2)
+        lay.addLayout(body, 1)
+        return page
+
+    def _build_settings_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("page")
+        lay = QHBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+
+        general = QFrame()
+        general.setObjectName("panel")
+        gl = QVBoxLayout(general)
+        gl.setContentsMargins(18, 16, 18, 16)
+        gl.setSpacing(10)
+        gl.addWidget(self._card_title("常规"))
+        gl.addWidget(self._card_hint("Web 登录密钥、配置保存与日志"))
+
+        btn_key = QPushButton("🔑  Web 登录密钥")
+        btn_key.clicked.connect(self.show_web_key)
+        gl.addWidget(btn_key)
+        btn_msg = QPushButton("文案管理器")
+        btn_msg.clicked.connect(self.show_message_editor)
+        gl.addWidget(btn_msg)
+        btn_save = QPushButton("保存配置")
+        btn_save.setObjectName("primary")
+        btn_save.clicked.connect(self.save_config)
+        gl.addWidget(btn_save)
+        btn_log = QPushButton("📂  打开日志文件夹")
+        btn_log.setObjectName("ghost")
+        btn_log.clicked.connect(self.open_log_dir)
+        gl.addWidget(btn_log)
+        gl.addStretch(1)
+        about = QLabel(f"McBot {_APP_VERSION}  ·  多账号 Minecraft 机器人\n"
+                       "Web 控制台与桌面端共享同一套账号状态。")
+        about.setObjectName("cardHint")
+        about.setWordWrap(True)
+        gl.addWidget(about)
+        lay.addWidget(general, 1)
+
+        upd = QFrame()
+        upd.setObjectName("panel")
+        ul = QVBoxLayout(upd)
+        ul.setContentsMargins(18, 16, 18, 16)
+        ul.setSpacing(10)
+        ul.addWidget(self._card_title("更新选项"))
+        ul.addWidget(self._card_hint("启动时自动检查，或手动填写加速代理"))
+        self.cb_update_auto = CheckableBox("启动时自动检查更新")
+        self.cb_update_auto.setChecked(True)
+        self.cb_update_auto.toggled.connect(self._on_update_auto_toggle)
+        ul.addWidget(self.cb_update_auto)
+        ul.addWidget(self._form_label("自定义加速前缀（可选）"))
+        self.input_proxy = QLineEdit()
+        self.input_proxy.setPlaceholderText("如 https://ghfast.top/{url}")
+        ul.addWidget(self.input_proxy)
+        btn_apply_proxy = QPushButton("应用更新设置")
+        btn_apply_proxy.clicked.connect(self._apply_update_settings)
+        ul.addWidget(btn_apply_proxy)
+        ul.addWidget(self._divider())
+        repo = QLabel(
+            '<a href="https://github.com/SSChen09/McBot-py" '
+            'style="color:#67e8f9;">github.com/SSChen09/McBot-py</a>')
+        repo.setOpenExternalLinks(True)
+        ul.addWidget(repo)
+        ul.addStretch(1)
+        lay.addWidget(upd, 1)
+        return page
 
     def _build_account_panel(self) -> QFrame:
         panel = QFrame()
         panel.setObjectName("panel")
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setContentsMargins(16, 16, 16, 16)
         lay.setSpacing(10)
 
         head = QHBoxLayout()
         head.setSpacing(8)
-        title = QLabel("账号列表")
-        title.setObjectName("cardTitle")
-        head.addWidget(title)
-        hint = QLabel("勾选后批量操作")
-        hint.setObjectName("cardHint")
-        head.addWidget(hint)
+        head.addWidget(self._card_title("账号列表"))
+        head.addWidget(self._card_hint("勾选后批量操作"))
         head.addStretch(1)
         self.selected_label = QLabel("已选 0 / 0")
         self.selected_label.setObjectName("countChip")
@@ -520,7 +1271,7 @@ class MainWindow(QWidget):
         self.list_lay.setContentsMargins(0, 0, 4, 0)
         self.empty_state = self._build_empty_state()
         self.list_lay.addWidget(self.empty_state)
-        self.list_lay.addStretch(1)   # 行统一靠顶排列
+        self.list_lay.addStretch(1)
         list_host = QWidget()
         list_host.setLayout(self.list_lay)
         scroll = QScrollArea()
@@ -534,7 +1285,7 @@ class MainWindow(QWidget):
     def _build_empty_state(self) -> QFrame:
         box = QFrame()
         box.setObjectName("empty")
-        box.setMinimumHeight(230)
+        box.setMinimumHeight(240)
         v = QVBoxLayout(box)
         v.setContentsMargins(20, 24, 20, 24)
         v.setSpacing(6)
@@ -547,7 +1298,7 @@ class MainWindow(QWidget):
         title.setObjectName("emptyTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(title)
-        hint = QLabel("在右侧「账号与运行」里填写账号名并添加")
+        hint = QLabel("在右侧填写账号名并添加，或从 Web 控制台导入")
         hint.setObjectName("emptyHint")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(hint)
@@ -555,7 +1306,6 @@ class MainWindow(QWidget):
         return box
 
     def _build_action_grid(self) -> QGridLayout:
-        """两行四列的批量操作按钮，等宽铺满面板底部。"""
         grid = QGridLayout()
         grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(6)
@@ -563,7 +1313,7 @@ class MainWindow(QWidget):
             ("全选", "ghost", self.select_all),
             ("反选", "ghost", self.invert_select),
             ("清空", "ghost", self.clear_select),
-            ("▶ 上线所选", "primary", self.online_selected),
+            ("上线所选", "primary", self.online_selected),
             ("下线所选", None, self.offline_selected),
             ("重置重连", None, self.reset_reconnect),
             ("删除所选", "danger", self.delete_selected),
@@ -582,164 +1332,20 @@ class MainWindow(QWidget):
             grid.setColumnStretch(col, 1)
         return grid
 
-    def _build_right_panel(self) -> QFrame:
-        panel = QFrame()
-        panel.setObjectName("panel")
-        lay = QVBoxLayout(panel)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(8)
-
-        # --- 服务器线路 ---
-        line_card = QFrame()
-        line_card.setObjectName("card")
-        lc = QVBoxLayout(line_card)
-        lc.setContentsMargins(14, 10, 14, 10)
-        lc.setSpacing(8)
-
-        lh = QHBoxLayout()
-        lh.setSpacing(8)
-        lh.addWidget(self._card_title("服务器线路"))
-        lh.addWidget(self._card_hint("4 条线路可保存，测速后再上线"))
-        lh.addStretch(1)
-        self.line_hint = QLabel("")
-        self.line_hint.setObjectName("lineHint")
-        lh.addWidget(self.line_hint)
-        lc.addLayout(lh)
-
-        line_row = QHBoxLayout()
-        line_row.setSpacing(6)
-        line_row.addWidget(self._form_label("线路"))
-        self.line_buttons: List[QPushButton] = []
-        for i in range(1, 5):
-            btn = QPushButton(str(i))
-            btn.setObjectName("line-btn")
-            btn.setCheckable(True)
-            btn.setFixedSize(30, 30)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(lambda _, idx=i: self._select_line(idx))
-            self.line_buttons.append(btn)
-            line_row.addWidget(btn)
-        self.input_addr = QLineEdit()
-        self.input_addr.setPlaceholderText("服务器地址，如 mc.example.com:25565")
-        self.input_addr.setMinimumWidth(140)
-        line_row.addWidget(self.input_addr, 1)
-        btn_ping = QPushButton("测速")
-        btn_ping.setObjectName("primary")
-        btn_ping.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_ping.clicked.connect(self.ping_line)
-        line_row.addWidget(btn_ping)
-        btn_save = QPushButton("保存线路")
-        btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_save.clicked.connect(self.save_line)
-        line_row.addWidget(btn_save)
-        lc.addLayout(line_row)
-        self.line_buttons[self.current_line - 1].setChecked(True)
-        lay.addWidget(line_card)
-
-        # --- 账号与运行 ---
-        acct_card = QFrame()
-        acct_card.setObjectName("card")
-        ac = QVBoxLayout(acct_card)
-        ac.setContentsMargins(14, 10, 14, 10)
-        ac.setSpacing(8)
-
-        ah = QHBoxLayout()
-        ah.setSpacing(8)
-        ah.addWidget(self._card_title("账号与运行"))
-        ah.addWidget(self._card_hint("点选立即生效"))
-        ah.addStretch(1)
-        ac.addLayout(ah)
-
-        add_row = QHBoxLayout()
-        add_row.setSpacing(8)
-        add_row.addWidget(self._form_label("账号"))
-        self.input_name = QLineEdit()
-        self.input_name.setPlaceholderText("账号名")
-        self.input_name.setMinimumWidth(130)
-        add_row.addWidget(self.input_name, 1)
-        add_row.addWidget(self._form_label("密码"))
-        self.input_pwd = QLineEdit()
-        self.input_pwd.setPlaceholderText("密码（可留空）")
-        self.input_pwd.setEchoMode(QLineEdit.Password)
-        self.input_pwd.setMinimumWidth(130)
-        add_row.addWidget(self.input_pwd, 1)
-        btn_add = QPushButton("＋ 添加")
-        btn_add.setObjectName("primary")
-        btn_add.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_add.clicked.connect(self.add_account)
-        add_row.addWidget(btn_add)
-        ac.addLayout(add_row)
-
-        ac.addWidget(self._divider())
-
-        opt_row = QHBoxLayout()
-        opt_row.setSpacing(8)
-        opt_row.addWidget(self._form_label("运行选项"))
-        self.cb_reconnect = CheckableBox("自动重连")
-        self.cb_reconnect.setChecked(True)
-        self.cb_reconnect.setToolTip("账号意外断开后，5 秒后自动重新连接")
-        opt_row.addWidget(self.cb_reconnect)
-        self.cb_login = CheckableBox("自动 /login")
-        self.cb_login.setChecked(True)
-        self.cb_login.setToolTip("进入服务器 3 秒后，用该账号密码自动发送 /login")
-        opt_row.addWidget(self.cb_login)
-        self.cb_respawn = CheckableBox("自动重生")
-        self.cb_respawn.setChecked(True)
-        self.cb_respawn.setToolTip("死亡后自动发送重生请求")
-        self.cb_respawn.toggled.connect(self._on_respawn_toggle)
-        opt_row.addWidget(self.cb_respawn)
-        opt_row.addStretch(1)
-        ac.addLayout(opt_row)
-
-        gap_row = QHBoxLayout()
-        gap_row.setSpacing(8)
-        gap_row.addWidget(self._form_label("上号间隔"))
-        self.spin_gap = QSpinBox()
-        self.spin_gap.setRange(1, 300)
-        self.spin_gap.setSuffix(" 秒")
-        self.spin_gap.setFixedWidth(96)
-        gap_row.addWidget(self.spin_gap)
-        btn_gap = QPushButton("应用间隔")
-        btn_gap.setObjectName("ghost")
-        btn_gap.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_gap.clicked.connect(
-            lambda: self.bridge.log.emit(
-                "system", f"[系统] 上号间隔已设为 {self.spin_gap.value()} 秒", ""))
-        gap_row.addWidget(btn_gap)
-        hint = QLabel("依次连接，避免同时挤服")
-        hint.setObjectName("cardHint")
-        gap_row.addWidget(hint)
-        gap_row.addStretch(1)
-        ac.addLayout(gap_row)
-        lay.addWidget(acct_card)
-
-        # --- 自动回复 + 控制台（可拖动分割） ---
-        vsplit = QSplitter(Qt.Orientation.Vertical)
-        vsplit.setChildrenCollapsible(False)
-        vsplit.setHandleWidth(8)
-        vsplit.addWidget(self._build_auto_reply())
-        vsplit.addWidget(self._build_console())
-        vsplit.setStretchFactor(0, 3)
-        vsplit.setStretchFactor(1, 2)
-        vsplit.setSizes([480, 320])
-        lay.addWidget(vsplit, 1)
-        return panel
-
     def _build_cmdbar(self) -> QFrame:
-        """命令发送条：固定在右栏底部，不随内容滚动。"""
         cmd_bar = QFrame()
         cmd_bar.setObjectName("cmdbar")
         cmd_row = QHBoxLayout(cmd_bar)
-        cmd_row.setContentsMargins(10, 8, 10, 8)
+        cmd_row.setContentsMargins(12, 8, 12, 8)
         cmd_row.setSpacing(8)
         self.combo_cmd = QComboBox()
         self.combo_cmd.addItems(["发送到所选"])
-        self.combo_cmd.setMinimumWidth(150)
+        self.combo_cmd.setMinimumWidth(140)
         cmd_row.addWidget(self.combo_cmd)
         self.input_cmd = QLineEdit()
         self.input_cmd.setPlaceholderText("输入聊天内容或 /命令，回车发送给勾选的在线账号")
         cmd_row.addWidget(self.input_cmd, 1)
-        btn_send = QPushButton("发送")
+        btn_send = QPushButton("发送  ⏎")
         btn_send.setObjectName("primary")
         btn_send.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_send.clicked.connect(self.send_command)
@@ -772,41 +1378,93 @@ class MainWindow(QWidget):
         line.setFixedHeight(1)
         return line
 
-    def _build_console(self) -> QFrame:
-        box = QFrame()
-        box.setObjectName("panel")
-        v = QVBoxLayout(box)
-        v.setContentsMargins(14, 10, 14, 10)
-        v.setSpacing(8)
+    # ---- 更新页逻辑 ----
+    def _refresh_update_page(self) -> None:
+        if not hasattr(self, "upd_status"):
+            return
+        state = self.updater.state()
+        self.upd_status.setText(state.get("message") or "尚未检查")
+        via = state.get("via") or state.get("source") or ""
+        self.upd_via.setText(("来源：" + via) if via else "")
+        current = state.get("current_sha") or ""
+        latest = state.get("latest_sha") or ""
+        self.upd_current.setText(
+            f"当前版本：v{state.get('current', _APP_VERSION)}"
+            + (f"  ·  {current[:7]}" if current else "  ·  本地源码"))
+        self.upd_latest.setText(
+            "最新提交：" + (latest[:7] if latest else "尚未获取"))
+        checked = state.get("last_check_text") or "从未"
+        self.upd_date.setText(f"最近检查：{checked}")
+        notes = state.get("notes") or ""
+        if self.upd_notes.toPlainText() != notes:
+            self.upd_notes.setPlainText(notes)
+        self.upd_progress.setValue(int(state.get("progress") or 0))
+        busy = bool(state.get("busy"))
+        available = bool(state.get("available"))
+        installed = bool(state.get("installing"))
+        self.btn_upd_check.setEnabled(not busy)
+        self.btn_upd_download.setEnabled(not busy and available)
+        self.btn_upd_install.setEnabled(not busy and available)
+        self.btn_upd_reload.setEnabled(not busy and not installed)
+        self.btn_upd_restart.setEnabled(not busy)
 
-        head = QHBoxLayout()
-        head.setSpacing(8)
-        head.addWidget(self._card_title("控制台"))
-        self.console_count = QLabel("0 条")
-        self.console_count.setObjectName("countChip")
-        head.addWidget(self.console_count)
-        head.addStretch(1)
-        self.btn_mode_all = QPushButton("全部日志")
-        self.btn_mode_all.setObjectName("mode-checked")
-        self.btn_mode_all.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_mode_chat = QPushButton("聊天监控")
-        self.btn_mode_chat.setObjectName("mode")
-        self.btn_mode_chat.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_mode_all.clicked.connect(
-            lambda: self._switch_mode("console", self.btn_mode_all, self.btn_mode_chat))
-        self.btn_mode_chat.clicked.connect(
-            lambda: self._switch_mode("monitor", self.btn_mode_chat, self.btn_mode_all))
-        head.addWidget(self.btn_mode_all)
-        head.addWidget(self.btn_mode_chat)
-        v.addLayout(head)
+    def _on_update_auto_toggle(self, on: bool) -> None:
+        self.updater.configure(auto_check=bool(on))
+        self.log("system", "[更新] 启动自动检查已" + ("开启" if on else "关闭"))
 
-        self.console = QPlainTextEdit()
-        self.console.setObjectName("console")
-        self.console.setReadOnly(True)
-        self.console.setMaximumBlockCount(2000)
-        self.console.setMinimumHeight(90)
-        v.addWidget(self.console)
-        return box
+    def _apply_update_settings(self) -> None:
+        proxy = self.input_proxy.text().strip()
+        self.updater.configure(proxy=proxy,
+                               auto_check=self.cb_update_auto.isChecked())
+        self.save_config()
+        self.log("system", "[更新] 更新设置已保存"
+                  + (f"，代理：{proxy}" if proxy else ""))
+
+    def _check_update(self, force: bool = True) -> None:
+        if not self.updater.check_async(force=force):
+            self.log("system", "[更新] 当前有任务在进行，请稍后再试")
+        else:
+            self._go_page("update")
+
+    def _download_update(self) -> None:
+        if not self.updater.download_async():
+            self.log("system", "[更新] 当前没有可下载的更新，或已有任务在进行")
+
+    def _install_update(self) -> None:
+        state = self.updater.state()
+        if state.get("restart_required"):
+            pass
+        answer = QMessageBox.question(
+            self, "安装更新",
+            "将下载并覆盖源码（会先自动备份），是否继续？\n"
+            "若改动包含 GUI/Web 文件，安装后需要重启程序。")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if not self.updater.install_async():
+            self.log("system", "[更新] 当前无法安装，请先检查更新")
+
+    def _reload_update(self) -> None:
+        if not self.updater.reload_async():
+            self.log("system", "[更新] 当前有任务在进行，请稍后再试")
+
+    def _restart_update(self) -> None:
+        answer = QMessageBox.question(
+            self, "重启程序", "重启会断开全部账号，是否继续？")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.save_config()
+        self._restart_app()
+
+    def _restart_app(self) -> None:
+        from PySide6.QtCore import QProcess
+        self.save_config()
+        argv = ([sys.executable] if getattr(sys, "frozen", False)
+                else [sys.executable] + sys.argv)
+        ok, _ = QProcess.startDetached(argv[0], argv[1:])
+        if not ok:
+            QMessageBox.warning(self, "重启失败", "无法启动新的程序进程。")
+            return
+        QApplication.quit()
 
     def _build_auto_reply(self) -> QFrame:
         """自动回复面板：总开关 + 主人名单 + 规则表（增删）。"""
@@ -967,7 +1625,8 @@ class MainWindow(QWidget):
                     sender, content, self.auto_reply.masters,
                     reply=lambda text, log_text="": self._reply_key(
                         client, name, sender, text, log_text),
-                    log=lambda text: self.log("system", f"[{name}] {text}")):
+                    log=lambda text: self.log("system", f"[{name}] {text}"),
+                    status_provider=lambda: serverstats.format_info(client)):
                 return
             if self.teleport.handle(
                     name, sender, content, self.auto_reply.masters,
@@ -1006,8 +1665,13 @@ class MainWindow(QWidget):
         """以 /tell 私聊回复密钥命令，避免密钥进入公屏。"""
         if not client.running:
             return
-        client.send_command(f"tell {sender} {text}")
-        self.log("system", f"[{name}] 🔏 私聊回复 {sender}: {log_text or text}")
+        commands = chat_text.private_commands(sender, text)
+        for command in commands:
+            client.send_command(command)
+        shown = log_text or text
+        if len(commands) > 1:
+            shown += f"（分 {len(commands)} 条发送）"
+        self.log("system", f"[{name}] 🔏 私聊回复 {sender}: {shown}")
 
     def _send_command_to(self, name: str, command: str) -> None:
         """按账号名取当前客户端发送命令；定时器线程也会调用，失败抛异常。"""
@@ -1021,13 +1685,18 @@ class MainWindow(QWidget):
                         log_text: str = "") -> None:
         """传送流程的私聊回复：可能在定时器线程执行，日志走信号桥。"""
         try:
-            self._send_command_to(name, f"tell {sender} {text}")
+            commands = chat_text.private_commands(sender, text)
+            for command in commands:
+                self._send_command_to(name, command)
         except Exception as exc:
             self.bridge.log.emit(
                 "system", f"[{name}] 私聊回复失败: {exc}", "")
             return
+        shown = log_text or text
+        if len(commands) > 1:
+            shown += f"（分 {len(commands)} 条发送）"
         self.bridge.log.emit(
-            "system", f"[{name}] 🔏 私聊回复 {sender}: {log_text or text}", "")
+            "system", f"[{name}] 🔏 私聊回复 {sender}: {shown}", "")
 
     def _build_statusbar(self) -> QFrame:
         bar = QFrame()
@@ -1052,6 +1721,14 @@ class MainWindow(QWidget):
         self.status_ping.setObjectName("statusPing")
         self.status_ping.setToolTip("当前线路延迟，每 5 秒测一次")
         lay.addWidget(self.status_ping)
+        lay.addWidget(make_vsep())
+
+        # 服务器性能（世界时间估算）
+        self.status_perf = QLabel("TPS -- · MSPT --")
+        self.status_perf.setObjectName("statusPerf")
+        self.status_perf.setToolTip(
+            "TPS 由服务器 UpdateTime 世界时间估算；MSPT 按 1000/TPS 估算")
+        lay.addWidget(self.status_perf)
         lay.addWidget(make_vsep())
 
         # 系统信息：内存 / 网络上下行（系统版本放 tooltip）
@@ -1087,8 +1764,14 @@ class MainWindow(QWidget):
             self.status_game.setText(
                 f"❤ {hp:.1f}  🍗 {food}  "
                 f"XYZ {client.x:.1f} / {client.y:.1f} / {client.z:.1f}")
+            perf = client.server_stats.snapshot()
+            self.status_perf.setText(
+                "TPS {tps} · MSPT {mspt}".format(
+                    tps=f"{perf['tps']:.1f}" if perf["tps"] is not None else "--",
+                    mspt=f"{perf['mspt']:.0f}ms" if perf["mspt"] is not None else "--"))
         else:
             self.status_game.setText("❤ --  🍗 --  XYZ --")
+            self.status_perf.setText("TPS -- · MSPT --")
 
         # 延迟显示（按高低着色）
         if self._latency_ms is None:
@@ -1227,6 +1910,8 @@ class MainWindow(QWidget):
         cur.insertText(text + "\n", body_fmt)
         self.console.setTextCursor(cur)
         self.console.ensureCursorVisible()
+        if hasattr(self, "console_mini"):
+            self.console_mini.appendPlainText(f"{ts}  {text}")
         count = max(self.console.blockCount() - 1, 0)
         self.console_count.setText(f"{count} 条")
 
@@ -1560,6 +2245,32 @@ class MainWindow(QWidget):
         self.selected_label.setText(f"已选 {checked} / {total}")
         self.pill_online.setText(f"在线 {online}/{total}")
         self.checked_label.setText(f"已勾选 {checked}")
+        if hasattr(self, "side_online"):
+            self.side_online.setText(f"在线 {online} / {total}")
+            self.side_dot.setStyleSheet(
+                f"background: {C_GREEN if online else C_MUTED};"
+                " border-radius: 3px;")
+        if hasattr(self, "stat_online"):
+            self.stat_online.value_label.setText(str(online))
+            self.stat_total.value_label.setText(str(total))
+            self.stat_checked.value_label.setText(str(checked))
+            client = self._status_client()
+            perf = (client.server_stats.snapshot()
+                    if client is not None else {"tps": None, "mspt": None})
+            tps = perf.get("tps")
+            mspt = perf.get("mspt")
+            self.stat_tps.value_label.setText(
+                f"{tps:.1f}" if tps is not None else "--")
+            self.stat_mspt.value_label.setText(
+                f"{mspt:.0f}ms" if mspt is not None else "--")
+            latency = self._latency_ms
+            if latency is None and client is not None:
+                latency = client.latency_ms
+            self.stat_ping.value_label.setText(
+                f"{latency}ms" if latency is not None else "--")
+            addr = self.input_addr.text().strip()
+            self.stat_ping.setToolTip(addr or "尚未设置服务器地址")
+            self.hero_online.setText(str(online))
         addr = self.input_addr.text().strip() or "未设置服务器"
         self.status_left.setText(f"McBot 离线模式 · {addr}")
         # 顶部状态胶囊：有账号在线时点亮
@@ -1644,6 +2355,7 @@ class MainWindow(QWidget):
         note = QLabel(
             "临时密钥有效期 10 分钟，游戏内私聊 get 可获取、creat 可重新生成、"
             "listkey 可列出全部可用密钥（仅主人名单），私聊 xy <密钥> 可续约；"
+            "私聊 help 可查看全部内置命令；"
             "永久密钥不会过期，可直接用于登录，无需续约。"
             "网页面板右上角也能续约临时密钥。")
         note.setWordWrap(True)
@@ -1900,6 +2612,8 @@ class MainWindow(QWidget):
                 for r in self.rows
             ],
             "auto_reply": self.auto_reply.to_dict(),
+            "update_auto_check": self.cb_update_auto.isChecked(),
+            "update_proxy": self.input_proxy.text().strip(),
         }
         try:
             CONFIG_FILE.write_text(
@@ -1942,6 +2656,13 @@ class MainWindow(QWidget):
         if "auto_reply" in cfg:
             self.auto_reply.load(cfg["auto_reply"])
             self._load_rules_to_table()
+        if "update_auto_check" in cfg:
+            self.cb_update_auto.setChecked(bool(cfg["update_auto_check"]))
+        if "update_proxy" in cfg:
+            self.input_proxy.setText(str(cfg.get("update_proxy") or ""))
+        self.updater.configure(
+            auto_check=self.cb_update_auto.isChecked(),
+            proxy=self.input_proxy.text().strip())
         self._refresh_counters()
         if self.rows:
             self.log("system",
@@ -1955,9 +2676,12 @@ class MainWindow(QWidget):
         """给 Web 面板的状态快照：账号 / 配置 / 自动回复 / 增量日志。"""
         accounts = []
         online = 0
+        first_client = None
         for row in self.rows:
             c = row.client
             live = row.online and c is not None
+            if live and first_client is None:
+                first_client = c
             if row.online:
                 online += 1
             accounts.append({
@@ -1977,10 +2701,16 @@ class MainWindow(QWidget):
             for seq, kind, text, ts, account in self._log_lines
             if seq > since
         ][-400:]
+        perf = (first_client.server_stats.snapshot()
+                if first_client is not None else {"tps": None, "mspt": None})
         return {
             "ok": True,
-            "stats": {"online": online, "total": len(self.rows),
-                      "addr": self.web_addr(), "seq": self._log_seq},
+            "stats": {
+                "online": online, "total": len(self.rows),
+                "addr": self.web_addr(), "seq": self._log_seq,
+                "latency": first_client.latency_ms if first_client else None,
+                "tps": perf.get("tps"), "mspt": perf.get("mspt"),
+            },
             "accounts": accounts,
             "config": {
                 "addr": self.web_addr(),
@@ -2187,6 +2917,7 @@ def main(argv: Optional[List[str]] = None) -> None:
                     f"[系统] ❌ Web 控制台启动失败（{args.web_host}:"
                     f"{args.web_port}）：{exc}")
         else:
+            win.web_url = url
             win.log("system", f"[系统] 🌐 Web 控制台已启动：{url}")
             app.aboutToQuit.connect(lambda: webui.stop(httpd))
     win.show()

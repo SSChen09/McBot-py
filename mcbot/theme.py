@@ -1,31 +1,32 @@
 """界面主题：配色常量与全局 QSS。
 
-集中放置所有视觉参数，方便后续统一调整；gui.py 只负责控件结构。
+偏桌面工具的低饱和深灰主题：扁平面板、细边框、少量灰蓝色强调，
+不使用高饱和渐变、发光和大面积装饰。
 """
 
 # ---- 配色 ----
-C_BG = "#0b1018"            # 主背景
-C_PANEL = "#131a25"         # 外层面板
-C_PANEL2 = "#1a2230"        # 面板内浅层
-C_CARD = "#151d29"          # 卡片
-C_BORDER = "#26303f"        # 主边框
-C_BORDER_SOFT = "#1e2735"   # 卡片描边
-C_TEXT = "#e6edf3"          # 主文字
-C_DIM = "#8b98a9"           # 次要文字
-C_MUTED = "#5f6d80"         # 弱化文字
-C_BLUE = "#5b8cff"          # 主题蓝
-C_VIOLET = "#8b5cf6"
-C_ROW_SEL = "#16283f"       # 选中行背景
-C_ROW_SEL_BD = "#31527d"    # 选中行边框
-C_GREEN = "#3fb950"         # 在线绿
-C_YELLOW = "#d9a441"        # 连接中
-C_CYAN = "#39c5cf"          # 私聊/提示
-C_RED_FG = "#f85149"        # 断开红
-C_INPUT_BG = "#0e131b"      # 输入框背景
+C_BG = "#1e1f22"
+C_PANEL = "#26272b"
+C_PANEL2 = "#2c2d32"
+C_CARD = "#26272b"
+C_BORDER = "#3a3c42"
+C_BORDER_SOFT = "#33353a"
+C_TEXT = "#e6e7ea"
+C_DIM = "#b0b3ba"
+C_MUTED = "#85888f"
+C_BLUE = "#7c9bb5"
+C_VIOLET = "#8d8fa0"
+C_CYAN = "#7c9bb5"
+C_GREEN = "#7d9b84"
+C_YELLOW = "#b0a071"
+C_RED_FG = "#c08080"
+C_INPUT_BG = "#202125"
+C_ROW_SEL = "#343a42"
+C_ROW_SEL_BD = "#52667a"
 
 AVATAR_COLORS = [
-    "#5b8cff", "#8b5cf6", "#2ea043", "#d9a441",
-    "#39c5cf", "#e06c9f", "#e3803a", "#6e7c91",
+    "#6f7f8c", "#7d7a8a", "#71807a", "#8a8068",
+    "#6f8585", "#87747a", "#8a7b6b", "#74798a",
 ]
 
 STYLE = f"""
@@ -34,117 +35,170 @@ STYLE = f"""
 QWidget {{
     color: {C_TEXT};
     font-family: "Microsoft YaHei UI", "Segoe UI", "PingFang SC", sans-serif;
-    font-size: 13px;
+    font-size: 12px;
 }}
-QWidget#root {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-        stop:0 #0c121c, stop:0.5 #0a0e15, stop:1 #0b1018);
-}}
-QDialog {{
-    background: #0d1420;
-}}
+QWidget#root {{ background: {C_BG}; }}
+QWidget#page {{ background: transparent; }}
+QDialog {{ background: {C_BG}; }}
 QLabel {{ background: transparent; }}
 
+/* ---------- 侧边栏 ---------- */
+QFrame#sidebar {{
+    background: #191a1d;
+    border: none;
+    border-right: 1px solid #303237;
+}}
+QLabel#brandMark {{
+    background: #33353b;
+    border: 1px solid #41434a;
+    border-radius: 6px;
+    color: #d8dade;
+    font-size: 12px;
+    font-weight: 700;
+}}
+QLabel#brandName {{
+    color: #ececef;
+    font-size: 16px;
+    font-weight: 600;
+}}
+QLabel#brandSub {{
+    color: #7f828a;
+    font-size: 9px;
+}}
+QFrame#navGroup {{
+    background: transparent;
+    border: none;
+    border-radius: 0;
+}}
+QLabel#navHint {{
+    color: #71747c;
+    font-size: 10px;
+    font-weight: 500;
+}}
+
+QPushButton#nav {{
+    background: transparent;
+    border: none;
+    border-left: 2px solid transparent;
+    border-radius: 0;
+    color: #a8abb2;
+    text-align: left;
+    padding: 8px 10px;
+    font-size: 12px;
+    font-weight: 500;
+}}
+QPushButton#nav:hover {{
+    background: #232428;
+    color: #e2e3e6;
+}}
+QPushButton#nav:checked {{
+    background: #2b3138;
+    border-left: 2px solid {C_BLUE};
+    color: #eef0f3;
+    font-weight: 600;
+}}
+
+QFrame#sideFoot {{
+    background: #202124;
+    border: 1px solid #303237;
+    border-radius: 4px;
+}}
+QLabel#sideMini {{ color: {C_MUTED}; font-size: 10px; }}
+QLabel#sideValue {{ color: #d9dbdf; font-size: 11px; font-weight: 600; }}
+
 /* ---------- 顶栏 ---------- */
-QFrame#header {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-        stop:0 #18202e, stop:0.55 #131a25, stop:1 #111722);
-    border: 1px solid {C_BORDER};
-    border-radius: 14px;
+QFrame#topbar {{
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid #303237;
+    border-radius: 0;
 }}
-QLabel#brand {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-        stop:0 #6b95ff, stop:1 {C_VIOLET});
-    border-radius: 11px;
-    color: white;
-    font-size: 14px;
-    font-weight: 800;
-}}
-QLabel#title {{ color: {C_TEXT}; font-size: 20px; font-weight: 700; }}
-QLabel#subtitle {{ color: {C_MUTED}; font-size: 11px; }}
+QLabel#pageTitle {{ color: #eceef1; font-size: 17px; font-weight: 600; }}
+QLabel#pageSub {{ color: {C_MUTED}; font-size: 11px; }}
+QLabel#chipText {{ color: {C_DIM}; font-size: 11px; }}
+
 QFrame#chip {{
-    background: rgba(139, 152, 169, 0.08);
-    border: 1px solid {C_BORDER};
-    border-radius: 14px;
+    background: #232428;
+    border: 1px solid #35373d;
+    border-radius: 3px;
 }}
 QFrame#chip[online="yes"] {{
-    background: rgba(63, 185, 80, 0.10);
-    border: 1px solid rgba(63, 185, 80, 0.30);
+    background: #232a25;
+    border: 1px solid #3d4a40;
 }}
 QLabel#pillOnline {{
     color: {C_DIM};
-    font-size: 12px;
-    font-weight: 600;
-    padding: 3px 10px 3px 2px;
+    font-size: 10px;
+    font-weight: 500;
+    padding: 1px 6px 1px 1px;
 }}
-QFrame#chip[online="yes"] QLabel#pillOnline {{ color: #56d364; }}
+QFrame#chip[online="yes"] QLabel#pillOnline {{ color: #9db6a2; }}
 
 /* ---------- 按钮 ---------- */
 QPushButton {{
-    background: rgba(255, 255, 255, 0.03);
-    color: {C_TEXT};
-    border: 1px solid {C_BORDER};
-    border-radius: 8px;
-    padding: 6px 14px;
-    min-height: 20px;
+    background: #2c2d32;
+    color: #dedfe2;
+    border: 1px solid #3d3f46;
+    border-radius: 4px;
+    padding: 6px 12px;
+    min-height: 18px;
 }}
-QPushButton:hover {{ background: #222c3b; border-color: #3a4a63; }}
-QPushButton:pressed {{ background: #1a222e; }}
+QPushButton:hover {{ background: #34363c; border-color: #4a4d55; }}
+QPushButton:pressed {{ background: #28292e; }}
 QPushButton:disabled {{
-    color: #4c5a6d;
-    background: rgba(255, 255, 255, 0.015);
-    border-color: #1d2634;
+    color: #686b72;
+    background: #25262a;
+    border-color: #303238;
 }}
 QPushButton#primary {{
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 #6b95ff, stop:1 #4f7ef5);
-    border: 1px solid #6b95ff;
-    color: white;
+    background: #3f6685;
+    border: 1px solid #4d7897;
+    color: #f2f5f8;
     font-weight: 600;
 }}
-QPushButton#primary:hover {{
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 #7ba2ff, stop:1 #5a88fa);
-    border-color: #8fb2ff;
-}}
-QPushButton#primary:pressed {{ background: #4d7df2; }}
+QPushButton#primary:hover {{ background: #476f8f; border-color: #5a87a6; }}
+QPushButton#primary:pressed {{ background: #385b78; }}
 QPushButton#primary:disabled {{
-    background: #26364f;
-    border-color: #26364f;
-    color: #6f7f94;
+    background: #2d3b47;
+    border-color: #354553;
+    color: #78858f;
 }}
+QPushButton#violet {{
+    background: #51545f;
+    border: 1px solid #5e626e;
+    color: #eceef1;
+}}
+QPushButton#violet:hover {{ background: #5b5f6a; }}
 QPushButton#danger {{
     background: transparent;
-    border: 1px solid rgba(248, 81, 73, 0.35);
-    color: #ff8f8a;
+    border: 1px solid #5a4144;
+    color: #c99a9a;
 }}
 QPushButton#danger:hover {{
-    background: rgba(248, 81, 73, 0.12);
-    border-color: rgba(248, 81, 73, 0.60);
+    background: #35282a;
+    border-color: #735054;
 }}
-QPushButton#danger:pressed {{ background: rgba(248, 81, 73, 0.20); }}
 QPushButton#ghost {{
     background: transparent;
     border: 1px solid transparent;
     color: {C_DIM};
 }}
-QPushButton#ghost:hover {{ background: rgba(255, 255, 255, 0.05); color: {C_TEXT}; }}
+QPushButton#ghost:hover {{ background: #2a2b30; color: #e4e5e8; }}
 
 QPushButton#line-btn {{
-    background: {C_PANEL2};
-    border: 1px solid {C_BORDER};
-    border-radius: 8px;
-    padding: 4px 0;
+    background: #2a2b2f;
+    border: 1px solid #3b3d44;
+    border-radius: 3px;
+    padding: 3px 0;
     min-width: 30px;
-    font-weight: 600;
+    font-weight: 500;
     color: {C_DIM};
 }}
-QPushButton#line-btn:hover {{ border-color: #3a4a63; color: {C_TEXT}; }}
+QPushButton#line-btn:hover {{ border-color: #555963; color: #e4e5e8; }}
 QPushButton#line-btn:checked {{
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 #6b95ff, stop:1 #4f7ef5);
-    border-color: #6b95ff;
-    color: white;
+    background: #3f6685;
+    border-color: #527e9e;
+    color: #f2f5f8;
 }}
 QPushButton#line-btn[lineOk="true"] {{ border-bottom: 2px solid {C_GREEN}; }}
 
@@ -152,93 +206,91 @@ QPushButton#mode {{
     background: transparent;
     border: 1px solid transparent;
     color: {C_DIM};
-    padding: 4px 12px;
-    font-size: 12px;
-    min-height: 16px;
+    padding: 3px 9px;
+    font-size: 10px;
+    min-height: 14px;
 }}
-QPushButton#mode:hover {{ color: {C_TEXT}; background: rgba(255, 255, 255, 0.05); }}
+QPushButton#mode:hover {{ color: #e4e5e8; background: #2a2b30; }}
 QPushButton#mode-checked {{
-    background: rgba(91, 140, 255, 0.16);
-    border: 1px solid rgba(91, 140, 255, 0.45);
-    color: #b9ccff;
-    padding: 4px 12px;
-    font-size: 12px;
-    font-weight: 600;
-    min-height: 16px;
+    background: #303b44;
+    border: 1px solid #465866;
+    color: #dbe4ea;
+    padding: 3px 9px;
+    font-size: 10px;
+    min-height: 14px;
 }}
 
-/* ---------- 输入控件 ---------- */
+/* ---------- 输入 ---------- */
 QLineEdit, QSpinBox, QComboBox {{
     background: {C_INPUT_BG};
-    border: 1px solid #273244;
-    border-radius: 8px;
-    padding: 6px 10px;
+    border: 1px solid #3b3d44;
+    border-radius: 4px;
+    padding: 6px 8px;
     color: {C_TEXT};
-    selection-background-color: {C_BLUE};
-    selection-color: white;
-    min-height: 20px;
+    selection-background-color: #465d70;
+    selection-color: #f2f5f8;
+    min-height: 18px;
 }}
-QLineEdit:hover, QSpinBox:hover, QComboBox:hover {{ border-color: #33415a; }}
+QLineEdit:hover, QSpinBox:hover, QComboBox:hover {{ border-color: #4b4e57; }}
 QLineEdit:focus, QSpinBox:focus, QComboBox:focus {{
     border-color: {C_BLUE};
-    background: #0d141e;
+    background: #232428;
 }}
-QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {{ color: #4c5a6d; }}
+QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {{ color: #65686f; }}
 QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: none; }}
-QComboBox::drop-down {{ border: none; width: 24px; }}
+QComboBox::drop-down {{ border: none; width: 22px; }}
 QComboBox QAbstractItemView {{
     background: {C_CARD};
-    border: 1px solid #33415a;
-    border-radius: 8px;
-    padding: 4px;
+    border: 1px solid #4b4e57;
+    border-radius: 3px;
+    padding: 3px;
     color: {C_TEXT};
     selection-background-color: {C_ROW_SEL};
     outline: 0;
 }}
 QComboBox QAbstractItemView::item {{
-    min-height: 26px;
-    padding: 2px 8px;
-    border-radius: 5px;
+    min-height: 24px;
+    padding: 2px 7px;
+    border-radius: 2px;
 }}
 
-/* ---------- 复选框 ---------- */
-QCheckBox {{ background: transparent; spacing: 8px; color: {C_TEXT}; }}
+/* ---------- 复选 ---------- */
+QCheckBox {{ background: transparent; spacing: 7px; color: {C_TEXT}; }}
 QCheckBox::indicator {{
-    width: 17px; height: 17px;
-    border-radius: 5px;
-    border: 1px solid #33415a;
+    width: 15px; height: 15px;
+    border-radius: 3px;
+    border: 1px solid #4b4e57;
     background: {C_INPUT_BG};
 }}
 QCheckBox::indicator:hover {{ border-color: {C_BLUE}; }}
 QCheckBox::indicator:checked {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-        stop:0 #6b95ff, stop:1 #4f7ef5);
+    background: {C_BLUE};
     border-color: {C_BLUE};
 }}
-QCheckBox::indicator:disabled {{ border-color: #26303f; background: #111722; }}
+QCheckBox::indicator:disabled {{ border-color: #33353a; background: #25262a; }}
 QTableView::indicator {{
-    width: 15px; height: 15px;
-    border-radius: 4px;
-    border: 1px solid #33415a;
+    width: 14px; height: 14px;
+    border-radius: 3px;
+    border: 1px solid #4b4e57;
     background: {C_INPUT_BG};
 }}
 QTableView::indicator:checked {{ background: {C_BLUE}; border-color: {C_BLUE}; }}
 
-/* ---------- 面板与卡片 ---------- */
+/* ---------- 卡片 ---------- */
 QFrame#panel {{
-    background: rgba(19, 25, 35, 0.92);
-    border: 1px solid {C_BORDER};
-    border-radius: 14px;
+    background: {C_PANEL};
+    border: 1px solid {C_BORDER_SOFT};
+    border-radius: 6px;
 }}
 QFrame#card {{
     background: {C_CARD};
     border: 1px solid {C_BORDER_SOFT};
-    border-radius: 12px;
+    border-radius: 6px;
 }}
 QFrame#cmdbar {{
-    background: #101722;
+    background: {C_PANEL};
     border: 1px solid {C_BORDER_SOFT};
-    border-radius: 10px;
+    border-radius: 4px;
 }}
 QFrame#divider {{
     background: {C_BORDER_SOFT};
@@ -246,82 +298,114 @@ QFrame#divider {{
     max-height: 1px;
     border: none;
 }}
-QLabel#cardTitle {{ font-size: 14px; font-weight: 600; color: {C_TEXT}; }}
-QLabel#cardHint {{ font-size: 11px; color: {C_MUTED}; }}
-QLabel#formLabel {{ color: {C_DIM}; font-size: 12px; }}
-QLabel#section {{ color: {C_MUTED}; font-size: 11px; font-weight: 600; }}
-QLabel#lineHint {{ color: #56d364; font-size: 11px; }}
+QLabel#cardTitle {{ font-size: 13px; font-weight: 600; color: #e6e7ea; }}
+QLabel#cardHint {{ font-size: 10px; color: {C_MUTED}; }}
+QLabel#formLabel {{ color: {C_DIM}; font-size: 10px; }}
+QLabel#section {{ color: {C_MUTED}; font-size: 10px; font-weight: 500; }}
+QLabel#lineHint {{ color: #91a897; font-size: 10px; }}
 QLabel#countChip {{
-    color: {C_DIM};
-    background: rgba(255, 255, 255, 0.05);
-    border-radius: 8px;
-    padding: 1px 8px;
-    font-size: 11px;
+    color: #b9c2c9;
+    background: #2d343a;
+    border: 1px solid #3a444c;
+    border-radius: 3px;
+    padding: 1px 6px;
+    font-size: 10px;
 }}
+
+/* ---------- 概览 / 统计 ---------- */
+QFrame#hero {{
+    background: {C_PANEL};
+    border: 1px solid {C_BORDER_SOFT};
+    border-radius: 6px;
+}}
+QLabel#heroKicker {{
+    color: {C_MUTED};
+    font-size: 9px;
+    font-weight: 500;
+}}
+QLabel#heroTitle {{ color: #eceef1; font-size: 16px; font-weight: 600; }}
+QLabel#heroSub {{ color: {C_MUTED}; font-size: 11px; }}
+QFrame#statCard {{
+    background: {C_PANEL};
+    border: 1px solid {C_BORDER_SOFT};
+    border-radius: 6px;
+}}
+QLabel#statValue {{ color: #eceef1; font-size: 21px; font-weight: 600; }}
+QLabel#statLabel {{ color: {C_MUTED}; font-size: 10px; }}
+QLabel#statFoot {{ color: #7e848c; font-size: 10px; }}
+QLabel#statIcon {{ border-radius: 4px; font-size: 13px; }}
 
 /* ---------- 账号行 ---------- */
 QFrame#row {{
-    background: rgba(21, 29, 41, 0.55);
+    background: #2a2b30;
     border: 1px solid transparent;
-    border-radius: 10px;
+    border-radius: 4px;
 }}
-QFrame#row:hover {{ background: #1a2230; border-color: #2a3648; }}
+QFrame#row:hover {{ background: #2f3136; border-color: #3d4047; }}
 QFrame#row-checked {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-        stop:0 rgba(22, 40, 63, 0.95), stop:1 rgba(20, 32, 50, 0.55));
+    background: #313942;
     border: 1px solid {C_ROW_SEL_BD};
-    border-radius: 10px;
+    border-radius: 4px;
 }}
-QFrame#row-checked:hover {{ border-color: #3d6394; }}
-QLabel#name {{ color: {C_TEXT}; font-size: 14px; font-weight: 600; }}
-QLabel#rowSub {{ color: {C_DIM}; font-size: 11px; }}
-QLabel#avatar {{ color: white; font-weight: 700; }}
+QFrame#row-checked:hover {{ border-color: #60788d; }}
+QLabel#name {{ color: #e8e9ec; font-size: 13px; font-weight: 600; }}
+QLabel#rowSub {{ color: {C_MUTED}; font-size: 10px; }}
+QLabel#avatar {{ color: #f0f1f3; font-weight: 600; }}
 QLabel#tag {{
-    color: #9dbcff;
-    background: rgba(91, 140, 255, 0.12);
-    border: 1px solid rgba(91, 140, 255, 0.18);
-    border-radius: 7px;
-    padding: 1px 8px;
-    font-size: 10px;
+    color: #a9bcae;
+    background: #2d352f;
+    border: 1px solid #3b473e;
+    border-radius: 3px;
+    padding: 1px 6px;
+    font-size: 9px;
 }}
 QLabel#tag-gray {{
     color: {C_MUTED};
-    background: rgba(139, 152, 169, 0.08);
-    border: 1px solid rgba(139, 152, 169, 0.12);
-    border-radius: 7px;
-    padding: 1px 8px;
-    font-size: 10px;
+    background: #2b2c31;
+    border: 1px solid #393b41;
+    border-radius: 3px;
+    padding: 1px 6px;
+    font-size: 9px;
 }}
 QLabel#dot {{ background: transparent; }}
 
 /* ---------- 空状态 ---------- */
 QFrame#empty {{
-    background: rgba(255, 255, 255, 0.012);
-    border: 1px dashed #2b3a4f;
-    border-radius: 12px;
+    background: transparent;
+    border: 1px dashed #3a3d44;
+    border-radius: 4px;
 }}
-QLabel#emptyIcon {{ font-size: 30px; }}
-QLabel#emptyTitle {{ color: #b9c5d4; font-size: 13px; font-weight: 600; }}
-QLabel#emptyHint {{ color: {C_MUTED}; font-size: 11px; }}
+QLabel#emptyIcon {{ font-size: 22px; }}
+QLabel#emptyTitle {{ color: #c8cbd1; font-size: 12px; font-weight: 600; }}
+QLabel#emptyHint {{ color: {C_MUTED}; font-size: 10px; }}
 
 /* ---------- 控制台 ---------- */
 QPlainTextEdit#console {{
-    background: #090d13;
-    border: 1px solid #1d2735;
-    border-radius: 10px;
-    padding: 10px;
-    color: {C_TEXT};
-    selection-background-color: #27446b;
-    font-family: "Cascadia Mono", "JetBrains Mono", "Consolas", monospace;
-    font-size: 12px;
+    background: #17181b;
+    border: 1px solid #303237;
+    border-radius: 4px;
+    padding: 8px;
+    color: #d9dbdf;
+    selection-background-color: #3d4d5a;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 11px;
+}}
+QPlainTextEdit#consoleMini {{
+    background: #1b1c1f;
+    border: 1px solid #303237;
+    border-radius: 4px;
+    padding: 7px;
+    color: #c9cbd0;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 10px;
 }}
 
 /* ---------- 表格 ---------- */
 QTableWidget {{
     background: {C_INPUT_BG};
-    alternate-background-color: #111823;
-    border: 1px solid #1d2735;
-    border-radius: 10px;
+    alternate-background-color: #232428;
+    border: 1px solid #303237;
+    border-radius: 4px;
     gridline-color: transparent;
     color: {C_TEXT};
     selection-background-color: {C_ROW_SEL};
@@ -330,62 +414,78 @@ QTableWidget {{
 QTableWidget::item {{ padding: 4px 6px; border: none; }}
 QTableWidget::item:selected {{ background: {C_ROW_SEL}; }}
 QHeaderView::section {{
-    background: #121925;
+    background: #252629;
     color: {C_MUTED};
     border: none;
-    border-bottom: 1px solid {C_BORDER_SOFT};
-    padding: 6px 8px;
-    font-size: 11px;
-    font-weight: 600;
+    border-bottom: 1px solid #34363b;
+    padding: 6px 7px;
+    font-size: 10px;
 }}
-QTableCornerButton::section {{ background: #121925; border: none; }}
+QTableCornerButton::section {{ background: #252629; border: none; }}
 
 /* ---------- 滚动条 ---------- */
 QScrollArea {{ border: none; background: transparent; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{
-    background: #2b3648;
-    border-radius: 4px;
-    min-height: 28px;
+    background: #3b3d44;
+    border-radius: 3px;
+    min-height: 26px;
 }}
-QScrollBar::handle:vertical:hover {{ background: #3a4a63; }}
+QScrollBar::handle:vertical:hover {{ background: #4b4e57; }}
 QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
 QScrollBar::handle:horizontal {{
-    background: #2b3648;
-    border-radius: 4px;
-    min-width: 28px;
+    background: #3b3d44;
+    border-radius: 3px;
+    min-width: 26px;
 }}
-QScrollBar::handle:horizontal:hover {{ background: #3a4a63; }}
+QScrollBar::handle:horizontal:hover {{ background: #4b4e57; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QAbstractScrollArea::corner {{ background: transparent; }}
 
-/* ---------- 分割条 ---------- */
-QSplitter::handle {{ background: transparent; }}
-QSplitter::handle:hover {{ background: rgba(91, 140, 255, 0.25); }}
-QSplitter::handle:horizontal {{ width: 8px; }}
-QSplitter::handle:vertical {{ height: 8px; }}
+/* ---------- 更新 ---------- */
+QFrame#updateHero {{
+    background: {C_PANEL};
+    border: 1px solid {C_BORDER_SOFT};
+    border-radius: 6px;
+}}
+QLabel#updateTitle {{ color: #eceef1; font-size: 16px; font-weight: 600; }}
+QLabel#updateSub {{ color: {C_MUTED}; font-size: 10px; }}
+QLabel#updateBig {{ color: #bfcbd4; font-size: 22px; font-weight: 600; }}
+QProgressBar {{
+    background: #1b1c1f;
+    border: 1px solid #35373d;
+    border-radius: 3px;
+    height: 10px;
+    text-align: center;
+    color: #d9dbdf;
+    font-size: 9px;
+}}
+QProgressBar::chunk {{
+    background: #527e9e;
+    border-radius: 2px;
+}}
+QLabel#updateNote {{ color: #9aa0a8; font-size: 10px; }}
 
 /* ---------- 状态栏 ---------- */
 QFrame#statusbar {{
-    background: rgba(9, 13, 19, 0.55);
+    background: transparent;
     border: none;
-    border-top: 1px solid #1a2331;
+    border-top: 1px solid #303237;
 }}
-QLabel#statusText {{ color: {C_DIM}; font-size: 11px; }}
-QLabel#statusGame {{ color: #c3d1e2; font-size: 11px; }}
-QLabel#statusPing {{ color: {C_MUTED}; font-size: 11px; font-weight: 600; }}
-QLabel#statusSys {{ color: {C_MUTED}; font-size: 11px; }}
-QLabel#statusChecked {{ color: {C_DIM}; font-size: 11px; }}
-QLabel#statusMeta {{ color: {C_MUTED}; font-size: 11px; }}
-QFrame#vsep {{ background: #232e3e; border: none; }}
+QLabel#statusText {{ color: {C_MUTED}; font-size: 10px; }}
+QLabel#statusGame {{ color: #b8bbc1; font-size: 10px; }}
+QLabel#statusPing {{ color: {C_MUTED}; font-size: 10px; }}
+QLabel#statusSys {{ color: {C_MUTED}; font-size: 10px; }}
+QLabel#statusChecked {{ color: {C_MUTED}; font-size: 10px; }}
+QFrame#vsep {{ background: #34363b; border: none; }}
 
 QToolTip {{
-    background: #1a2331;
-    color: {C_TEXT};
-    border: 1px solid #33415a;
-    padding: 6px 8px;
-    border-radius: 6px;
+    background: #2d2e33;
+    color: #e6e7ea;
+    border: 1px solid #474a52;
+    padding: 5px 7px;
+    border-radius: 3px;
 }}
 """

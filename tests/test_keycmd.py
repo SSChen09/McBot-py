@@ -1,4 +1,4 @@
-"""游戏内私聊密钥命令（get / xy / creat / listkey）的单元测试。"""
+"""游戏内私聊内置命令（get / xy / creat / listkey / help）的单元测试。"""
 
 import tempfile
 import unittest
@@ -16,6 +16,10 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(keycmd.parse_command("creat"), ("creat", ""))
         self.assertEqual(keycmd.parse_command("Create"), ("creat", ""))
         self.assertEqual(keycmd.parse_command("listkey"), ("listkey", ""))
+        self.assertEqual(keycmd.parse_command("help"), ("help", ""))
+        self.assertEqual(keycmd.parse_command(" /HELP "), ("help", ""))
+        self.assertEqual(keycmd.parse_command("info"), ("info", ""))
+        self.assertEqual(keycmd.parse_command(" /INFO "), ("info", ""))
 
     def test_unknown_commands(self):
         self.assertIsNone(keycmd.parse_command("hello"))
@@ -103,6 +107,40 @@ class HandlerTests(unittest.TestCase):
             "Owner", f"xy {record['key']}", ["Owner"], self.reply)
         self.assertTrue(handled)
         self.assertIsNotNone(webauth.current())
+
+    def test_help_sends_all_builtin_commands_in_one_message(self):
+        handled = self.make_handler().handle(
+            "Owner", "help", ["Owner"], self.reply)
+        self.assertTrue(handled)
+        self.assertEqual(len(self.replies), 1)
+        joined = self.replies[0]
+        for command in ("get", "xy", "creat", "listkey", "sethome", "goto",
+                        "delhome", "listhome", "guard", "unguard",
+                        "command", "info", "help"):
+            self.assertIn(command, joined)
+        self.assertNotIn("{", joined)
+        self.assertNotIn("\n", joined)
+        self.assertLessEqual(len(joined), 256)
+
+    def test_info_uses_status_provider(self):
+        handled = self.make_handler().handle(
+            "Owner", "info", ["Owner"], self.reply,
+            status_provider=lambda: "TPS 20.0 · MSPT 50ms")
+        self.assertTrue(handled)
+        self.assertEqual(self.replies, ["TPS 20.0 · MSPT 50ms"])
+
+    def test_info_without_provider_reports_unavailable(self):
+        handled = self.make_handler().handle(
+            "Owner", "info", ["Owner"], self.reply)
+        self.assertTrue(handled)
+        self.assertEqual(self.replies,
+                         [messages.text("keycmd.info_unavailable")])
+
+    def test_help_requires_master(self):
+        handled = self.make_handler().handle(
+            "Stranger", "help", ["Owner"], self.reply)
+        self.assertFalse(handled)
+        self.assertEqual(self.replies, [])
 
 
 if __name__ == "__main__":

@@ -5,204 +5,307 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>McBot · 控制台</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%235b8cff'/%3E%3Ctext x='32' y='43' font-family='Segoe UI,Arial' font-size='26' font-weight='700' fill='white' text-anchor='middle'%3EMC%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%233f6685'/%3E%3Ctext x='32' y='41' font-family='Segoe UI,Arial' font-size='22' font-weight='600' fill='%23f2f5f8' text-anchor='middle'%3EMC%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div class="glow glow--blue"></div>
-<div class="glow glow--violet"></div>
-
+<div class="ambient" aria-hidden="true">
+  <span class="ambient__orb ambient__orb--a"></span>
+  <span class="ambient__orb ambient__orb--b"></span>
+  <span class="ambient__orb ambient__orb--c"></span>
+  <span class="ambient__grid"></span>
+</div>
 <div class="app">
-  <header class="topbar">
+  <aside class="sidebar">
     <div class="brand">
-      <div class="brand__logo">MC</div>
+      <div class="brand__mark">MC</div>
       <div class="brand__text">
-        <h1>McBot 控制台</h1>
-        <p class="server-line">
-          <span class="dot dot--off" id="serverDot"></span>
-          <span id="serverText">未连接服务器 · 离线模式</span>
-        </p>
+        <strong>McBot</strong>
+        <span>Minecraft 多账号控制台</span>
       </div>
     </div>
-    <div class="topbar__right">
-      <div class="pill pill--key" id="keyPill" title="登录密钥剩余时间">
-        <span class="pill__label">密钥</span><b id="keyText">--:--</b>
+
+    <nav class="nav" id="nav">
+      <span class="nav__group">运行</span>
+      <button type="button" class="nav-item active" data-view="overview">总览</button>
+      <button type="button" class="nav-item" data-view="accounts">账号</button>
+      <button type="button" class="nav-item" data-view="console">控制台</button>
+      <span class="nav__group">自动化</span>
+      <button type="button" class="nav-item" data-view="automation">回复与文案</button>
+    </nav>
+
+    <div class="sidebar__foot">
+      <div class="sidebar__status">
+        <span class="dot dot--off" id="sidebarDot"></span>
+        <div>
+          <strong id="sidebarOnline">在线 0 / 0</strong>
+          <small>离线模式</small>
+        </div>
       </div>
-      <button class="btn ghost" id="btnRenew" title="把当前密钥再延长 10 分钟">续约</button>
-      <button class="btn ghost" id="btnLogout" title="退出当前登录">退出</button>
-      <div class="pill" id="onlinePill">
-        <span class="dot dot--on"></span><b id="onlineText">在线 0 / 0</b>
+      <div class="sidebar__meta">
+        <span>McBot v2</span>
+        <span id="footerClock">--:--:--</span>
       </div>
-      <button class="btn ghost" id="btnRefresh" title="重新拉取状态">刷新</button>
     </div>
-  </header>
+  </aside>
 
-  <main class="layout">
-    <!-- 账号 -->
-    <section class="card accounts">
-      <div class="card__head">
-        <h2>账号</h2>
-        <span class="hint">勾选后批量操作</span>
-        <span class="spacer"></span>
-        <span class="chip" id="selectedChip">已选 0 / 0</span>
+  <div class="shell">
+    <header class="topbar">
+      <div class="topbar__title">
+        <h1 id="pageTitle">总览</h1>
+        <p id="pageSub">账号、线路与运行状态</p>
       </div>
-
-      <div class="acc-list" id="accList">
-        <div class="empty" id="accEmpty">
-          <div class="empty__icon">🎮</div>
-          <div class="empty__title">还没有账号</div>
-          <p>在下方填写账号名与密码，或直接编辑 config.json</p>
+      <div class="topbar__right">
+        <div class="pill pill--key" id="keyPill" title="登录密钥剩余时间">
+          <span class="pill__label">密钥</span><b id="keyText">--:--</b>
         </div>
+        <button class="btn ghost sm" id="btnRenew" title="把当前密钥再延长 10 分钟">续约</button>
+        <button class="btn ghost sm" id="btnLogout" title="退出当前登录">退出</button>
+        <div class="pill" id="onlinePill">
+          <span class="dot dot--on"></span><b id="onlineText">在线 0 / 0</b>
+        </div>
+        <button class="btn primary sm" id="btnRefresh" title="重新拉取状态">刷新</button>
       </div>
+    </header>
 
-      <form class="add-form" id="addForm" autocomplete="off">
-        <input class="input" id="newName" placeholder="账号名" spellcheck="false">
-        <input class="input" id="newPwd" type="password" placeholder="密码（可留空）" spellcheck="false">
-        <button class="btn primary" type="submit">＋ 添加</button>
-      </form>
-
-      <div class="actions">
-        <div class="actions__row">
-          <button class="btn ghost sm" id="btnSelectAll">全选</button>
-          <button class="btn ghost sm" id="btnInvert">反选</button>
-          <button class="btn ghost sm" id="btnSelectNone">清空勾选</button>
-          <span class="spacer"></span>
-          <button class="btn primary sm" id="btnConnect">▶ 上线所选</button>
-        </div>
-        <div class="actions__row">
-          <button class="btn ghost sm" id="btnDisconnect">下线所选</button>
-          <button class="btn ghost sm" id="btnReconnect">重置重连</button>
-          <button class="btn danger sm" id="btnDelete">删除所选</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- 右侧 -->
-    <section class="right">
-      <div class="card server">
-        <div class="card__head">
-          <h2>服务器</h2>
-          <span class="hint">4 条线路可保存，测速后再上线</span>
-          <span class="spacer"></span>
-          <span class="chip chip--ok" id="pingChip" hidden></span>
-        </div>
-        <div class="line-row">
-          <span class="label">线路</span>
-          <div class="lines" id="lines"></div>
-          <input class="input" id="addr" placeholder="服务器地址，如 mc.example.com:25565" spellcheck="false">
-          <button class="btn primary sm" id="btnPing">测速</button>
-          <button class="btn sm" id="btnSaveLine">保存线路</button>
-        </div>
-        <div class="opt-row">
-          <label class="field">
-            <span>上号间隔</span>
-            <span class="field__unit">
-              <input class="input input--num" id="gap" type="number" min="1" max="300" value="1">
-              <em>秒</em>
-            </span>
-          </label>
-          <span class="vsep"></span>
-          <label class="switch">
-            <input type="checkbox" id="optReconnect"><span class="track"></span><span>掉线重连</span>
-          </label>
-          <label class="switch">
-            <input type="checkbox" id="optLogin"><span class="track"></span><span>自动 /login</span>
-          </label>
-          <label class="switch">
-            <input type="checkbox" id="optRespawn"><span class="track"></span><span>死亡重生</span>
-          </label>
-          <span class="hint" id="pingText">依次连接，避免同时挤服</span>
-        </div>
-        <div class="line-row">
-          <span class="label">永久密钥</span>
-          <input class="input" id="permKey" placeholder="自定义（至少 4 位，永不过期）"
-                 spellcheck="false" autocomplete="off">
-          <button class="btn primary sm" id="btnSavePermKey">保存</button>
-          <button class="btn sm" id="btnClearPermKey">清除</button>
-        </div>
-      </div>
-
-      <div class="card console">
-        <div class="card__head">
-          <h2>控制台</h2>
-          <span class="chip" id="logCount">0 条</span>
-          <span class="spacer"></span>
-          <div class="seg" id="modeSeg">
-            <button type="button" data-mode="console" class="active">全部日志</button>
-            <button type="button" data-mode="chat">聊天监控</button>
+    <main class="content">
+      <!-- ============================ 总览 ============================ -->
+      <section class="view active" data-view="overview">
+        <div class="summary">
+          <div class="summary__main">
+            <h2>账号运行概览</h2>
+            <p>在线状态、服务器线路和最近操作集中显示。</p>
+            <div class="summary__actions">
+              <button class="btn primary" id="btnHeroConnect">上线所选</button>
+              <button class="btn ghost" data-goto="accounts">管理账号</button>
+              <button class="btn ghost" data-goto="console">打开控制台</button>
+            </div>
           </div>
-          <button class="btn ghost sm" id="btnClear">清空</button>
-        </div>
-        <div class="log" id="log" role="log" aria-live="polite"></div>
-        <form class="cmdbar" id="cmdForm" autocomplete="off">
-          <select class="input select" id="target">
-            <option value="">全部在线账号</option>
-          </select>
-          <input class="input" id="cmdInput" placeholder="输入聊天内容或 /命令，回车发送给目标账号">
-          <button class="btn primary" type="submit">发送</button>
-        </form>
-      </div>
-
-      <details class="card reply" id="replyCard">
-        <summary class="card__head">
-          <h2>自动回复</h2>
-          <span class="hint">检测私聊 → 回复 / 执行命令</span>
-          <span class="spacer"></span>
-          <label class="switch" id="replySwitch" title="启用自动回复">
-            <input type="checkbox" id="replyEnabled"><span class="track"></span><span>启用</span>
-          </label>
-          <span class="chevron">▾</span>
-        </summary>
-        <div class="reply__body">
-          <label class="masters-row">
-            <span class="label">主人名单</span>
-            <input class="input" id="masters" placeholder="逗号分隔，如 Steve, Alex；仅名单内玩家可触发「仅主人」规则">
-          </label>
-          <div class="rules-head">
-            <span>触发词</span><span>回复内容</span><span>执行命令</span><span>仅主人</span><span></span>
+          <div class="summary__count">
+            <b id="heroOnline">0</b>
+            <span>当前在线账号</span>
           </div>
-          <div class="rules" id="rules"></div>
-          <div class="reply__foot">
-            <button class="btn sm" type="button" id="btnAddRule">＋ 添加规则</button>
+        </div>
+
+        <div class="stat-grid">
+          <div class="stat">
+            <span>在线账号</span>
+            <b id="ovOnline">0</b>
+          </div>
+          <div class="stat">
+            <span>账号总数</span>
+            <b id="ovTotal">0</b>
+          </div>
+          <div class="stat">
+            <span>已勾选</span>
+            <b id="ovSelected">0</b>
+          </div>
+          <div class="stat">
+            <span>延迟</span>
+            <b id="ovPing">--</b>
+          </div>
+          <div class="stat" title="由服务器世界时间估算">
+            <span>服务器 TPS</span>
+            <b id="ovTps">--</b>
+          </div>
+          <div class="stat" title="按 1000/TPS 估算的平均 tick 间隔">
+            <span>服务器 MSPT</span>
+            <b id="ovMspt">--</b>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card server">
+            <div class="card__head">
+              <div><h2>服务器线路</h2><span class="hint" id="ovAddr">未设置服务器</span></div>
+              <span class="chip chip--ok" id="pingChip" hidden></span>
+            </div>
+            <div class="line-row">
+              <span class="label">线路</span>
+              <div class="lines" id="lines"></div>
+              <input class="input" id="addr" placeholder="mc.example.com:25565" spellcheck="false">
+              <button class="btn ghost sm" id="btnPing">测速</button>
+              <button class="btn sm" id="btnSaveLine">保存</button>
+            </div>
+            <div class="opt-row">
+              <label class="field">
+                <span>上号间隔</span>
+                <span class="field__unit">
+                  <input class="input input--num" id="gap" type="number" min="1" max="300" value="1">
+                  <em>秒</em>
+                </span>
+              </label>
+              <span class="vsep"></span>
+              <label class="switch">
+                <input type="checkbox" id="optReconnect"><span class="track"></span><span>掉线重连</span>
+              </label>
+              <label class="switch">
+                <input type="checkbox" id="optLogin"><span class="track"></span><span>自动 /login</span>
+              </label>
+              <label class="switch">
+                <input type="checkbox" id="optRespawn"><span class="track"></span><span>死亡重生</span>
+              </label>
+            </div>
+            <div class="line-row">
+              <span class="label">永久密钥</span>
+              <input class="input" id="permKey" placeholder="至少 4 位，永不过期"
+                     spellcheck="false" autocomplete="off">
+              <button class="btn primary sm" id="btnSavePermKey">保存</button>
+              <button class="btn ghost sm" id="btnClearPermKey">清除</button>
+            </div>
+            <p class="hint" id="pingText">依次连接，避免同时挤服。测速后会自动记录延迟。</p>
+          </div>
+
+          <div class="card activity">
+            <div class="card__head">
+              <div><h2>最近动态</h2><span class="hint">运行日志摘要</span></div>
+              <button class="btn ghost sm" data-goto="console">全部日志</button>
+            </div>
+            <div class="ov-log" id="ovLog"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================ 账号 ============================ -->
+      <section class="view" data-view="accounts">
+        <div class="grid-accounts">
+          <div class="card accounts">
+            <div class="card__head">
+              <div><h2>机器人账号</h2><span class="hint">勾选后可批量操作</span></div>
+              <span class="chip" id="selectedChip">已选 0 / 0</span>
+            </div>
+            <div class="acc-list" id="accList">
+              <div class="empty" id="accEmpty">
+                <div class="empty__title">还没有账号</div>
+                <p>在右侧填写账号名与密码，或直接编辑 config.json</p>
+              </div>
+            </div>
+            <div class="actions">
+              <div class="actions__row">
+                <button class="btn ghost sm" id="btnSelectAll">全选</button>
+                <button class="btn ghost sm" id="btnInvert">反选</button>
+                <button class="btn ghost sm" id="btnSelectNone">清空勾选</button>
+                <span class="spacer"></span>
+                <button class="btn primary sm" id="btnConnect">上线所选</button>
+              </div>
+              <div class="actions__row">
+                <button class="btn ghost sm" id="btnDisconnect">下线所选</button>
+                <button class="btn ghost sm" id="btnReconnect">重置重连</button>
+                <button class="btn danger sm" id="btnDelete">删除所选</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="side-col">
+            <div class="card">
+              <div class="card__head"><div><h2>添加账号</h2><span class="hint">支持离线 / 正版登录</span></div></div>
+              <form class="add-form" id="addForm" autocomplete="off">
+                <input class="input" id="newName" placeholder="账号名" spellcheck="false">
+                <input class="input" id="newPwd" type="password" placeholder="密码（可留空）" spellcheck="false">
+                <button class="btn primary" type="submit">添加账号</button>
+              </form>
+            </div>
+            <div class="card tip">
+              <div class="card__head"><div><h2>运行提示</h2></div></div>
+              <ul>
+                <li>先保存线路并测速，再批量上线。</li>
+                <li>账号状态每 1.2 秒同步一次。</li>
+                <li>勾选行可批量下线、重置重连或删除。</li>
+                <li>删除账号会同步写入 config.json。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================ 控制台 ============================ -->
+      <section class="view" data-view="console">
+        <div class="card console">
+          <div class="card__head">
+            <div><h2>实时控制台</h2><span class="hint">系统事件 · 聊天 · 私聊</span></div>
+            <span class="chip" id="logCount">0 条</span>
             <span class="spacer"></span>
-            <span class="hint" id="replyHint">触发词留空 = 任意私聊；{name} / {msg} 会被替换</span>
-            <button class="btn primary sm" type="button" id="btnSaveReply">保存规则</button>
+            <div class="seg" id="modeSeg">
+              <button type="button" data-mode="console" class="active">全部日志</button>
+              <button type="button" data-mode="chat">聊天监控</button>
+            </div>
+            <button class="btn ghost sm" id="btnClear">清空</button>
           </div>
+          <div class="log" id="log" role="log" aria-live="polite"></div>
+          <form class="cmdbar" id="cmdForm" autocomplete="off">
+            <select class="input select" id="target">
+              <option value="">全部在线账号</option>
+            </select>
+            <input class="input" id="cmdInput" placeholder="输入聊天内容或 /命令，回车发送">
+            <button class="btn primary" type="submit">发送</button>
+          </form>
         </div>
-      </details>
+      </section>
 
-      <details class="card reply" id="textCard">
-        <summary class="card__head">
-          <h2>游戏内回复文案</h2>
-          <span class="hint">下载 → 修改 → 上传保存</span>
-          <span class="spacer"></span>
-          <span class="chip" id="textChip">默认文案</span>
-          <span class="chevron">▾</span>
-        </summary>
-        <div class="reply__body">
-          <p class="hint" id="textHint">
-            机器人私聊说出去的话都在这里。下载 JSON 修改后上传即可立即生效，键名不要改；
-            {name}、{command} 等占位符可保留或删除。
-          </p>
-          <div class="reply__foot">
-            <button class="btn sm" type="button" id="btnTextDownload">下载文案</button>
-            <button class="btn primary sm" type="button" id="btnTextUpload">上传文案</button>
-            <button class="btn ghost sm" type="button" id="btnTextReset">恢复默认</button>
-            <input type="file" id="textFile" accept=".json,application/json" hidden>
-            <span class="spacer"></span>
-            <span class="hint" id="textStatus"></span>
-          </div>
+      <!-- ============================ 自动化 ============================ -->
+      <section class="view" data-view="automation">
+        <div class="auto-stack">
+          <details class="card reply" id="replyCard" open>
+            <summary class="card__head">
+              <div><h2>自动回复</h2><span class="hint">检测私聊 → 回复 / 执行命令</span></div>
+              <span class="spacer"></span>
+              <label class="switch" id="replySwitch" title="启用自动回复">
+                <input type="checkbox" id="replyEnabled"><span class="track"></span><span>启用</span>
+              </label>
+              <span class="chevron">▾</span>
+            </summary>
+            <div class="reply__body">
+              <label class="masters-row">
+                <span class="label">主人名单</span>
+                <input class="input" id="masters" placeholder="逗号分隔，如 Steve, Alex；仅名单内玩家可触发「仅主人」规则">
+              </label>
+              <div class="rules-head">
+                <span>触发词</span><span>回复内容</span><span>执行命令</span><span>仅主人</span><span></span>
+              </div>
+              <div class="rules" id="rules"></div>
+              <div class="reply__foot">
+                <button class="btn sm" type="button" id="btnAddRule">添加规则</button>
+                <span class="spacer"></span>
+                <span class="hint" id="replyHint">触发词留空 = 任意私聊；{name} / {msg} 会被替换</span>
+                <button class="btn primary sm" type="button" id="btnSaveReply">保存规则</button>
+              </div>
+            </div>
+          </details>
+
+          <details class="card reply" id="textCard" open>
+            <summary class="card__head">
+              <div><h2>游戏内回复文案</h2><span class="hint">下载 → 修改 → 上传保存</span></div>
+              <span class="spacer"></span>
+              <span class="chip" id="textChip">默认文案</span>
+              <span class="chevron">▾</span>
+            </summary>
+            <div class="reply__body">
+              <p class="hint" id="textHint">
+                机器人私聊说出去的话都在这里。下载 JSON 修改后上传即可立即生效，键名不要改；
+                {name}、{command} 等占位符可保留或删除。
+              </p>
+              <div class="reply__foot">
+                <button class="btn sm" type="button" id="btnTextDownload">下载文案</button>
+                <button class="btn primary sm" type="button" id="btnTextUpload">上传文案</button>
+                <button class="btn ghost sm" type="button" id="btnTextReset">恢复默认</button>
+                <input type="file" id="textFile" accept=".json,application/json" hidden>
+                <span class="spacer"></span>
+                <span class="hint" id="textStatus"></span>
+              </div>
+            </div>
+          </details>
         </div>
-      </details>
-    </section>
-  </main>
+      </section>
+    </main>
 
-  <footer class="footer">
-    <span>McBot · 离线模式</span>
-    <span id="footerAddr">—</span>
-    <span class="footer__spacer"></span>
-    <span id="footerClock">--:--:--</span>
-  </footer>
+    <footer class="statusbar">
+      <span class="dot dot--off" id="serverDot"></span>
+      <span id="serverText">未连接服务器 · 离线模式</span>
+      <span class="spacer"></span>
+      <span id="footerAddr" hidden>—</span>
+      <span>McBot · 本地控制台</span>
+    </footer>
+  </div>
 </div>
 
 <div class="toasts" id="toasts"></div>

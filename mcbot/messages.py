@@ -127,7 +127,7 @@ TEXTS: Dict[str, str] = {
     "teleport.unguard_done": "喵～已经取消定点守护啦，本喵自由了！",
     "teleport.unguard_none": "喵？本喵现在没有在定点守护呢。",
 
-    # ---- 网页密钥：get / xy / creat / listkey ----
+    # ---- 网页密钥：get / xy / creat / listkey / help ----
     "keycmd.no_masters": "喵？主人名单还没配置，本喵不能把密钥交给任何人哦。",
     "keycmd.permanent": "喵～当前永久密钥是 {perm}（永不过期）(ฅ^•ﻌ•^ฅ)",
     "keycmd.temporary_suffix": " 临时密钥：{key}，还剩 {minutes} 分 {seconds} 秒喵。",
@@ -153,6 +153,22 @@ TEXTS: Dict[str, str] = {
     "keycmd.list_temp": "临时 {key}（剩 {minutes} 分 {seconds} 秒）",
     "keycmd.list_perm": "永久 {perm}（永不过期）",
     "keycmd.list_none": "喵…现在没有任何可用密钥，私聊 creat 生成一个临时密钥吧。",
+    "keycmd.help_keys": (
+        "喵～密钥命令：get（取当前密钥）、xy <密钥>（续 10 分钟）、"
+        "creat（生成新临时密钥）、listkey（列出全部可用密钥）。"
+    ),
+    "keycmd.help_teleport": (
+        "传送点命令：sethome <名称>、goto <名称>、delhome <名称>、listhome；"
+        "定点守护：guard <名称> 或 guard <x> <y> <z> <名称>，unguard 取消。"
+    ),
+    "keycmd.help_other": (
+        "其他命令：info（运行状态）、command <指令>（执行服务器指令）、help（显示本帮助）。"
+    ),
+    "keycmd.info": (
+        "状态 延迟 {latency} · TPS {tps} · MSPT≈{mspt}ms · 生命 {health}/20 · 饥饿 {food}/20 · "
+        "CPU {cpu}% · 内存 {mem_used}/{mem_total}GB"
+    ),
+    "keycmd.info_unavailable": "呜…现在取不到运行状态，等机器人连上服务器再试试喵。",
 
     # ---- 私聊 command 指令 ----
     "command.usage": "喵？用法是这样的：command <指令>，比如私聊 command list 试试～",

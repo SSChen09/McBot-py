@@ -78,6 +78,15 @@ python -m mcbot.gui --no-web                 # 只要桌面端，不启动 Web
   `guard <名称>` 会让机器人先去该传送点，然后在原地定点守护，离守护坐标超过
   64 格时自动 `/home <名称>` 回去，`unguard` 取消。传送点不保存在本地文件里，
   始终以服务器为准，这些命令都只对主人名单生效。
+- **内置命令帮助**：主人私聊 `help`，机器人会用一条私聊列出全部内置命令
+  （密钥、传送点/守护、`info`、`command` 等），由客户端自动折行，避免连续刷屏。
+- **服务器性能**：桌面端总览状态栏与 Web 面板总览都会显示延迟、TPS 和
+  MSPT（MSPT 按 `1000/TPS` 估算）。TPS 来自服务器 `UpdateTime` 世界时间
+  增量，属于客户端估算，不读取服务端内部数据。
+- **检测更新 / 热更新**：桌面端「检测更新」页可从
+  `https://github.com/SSChen09/McBot-py` 检查、下载并安装新版本；直连失败时
+  自动改用 GitHub 代理加速站点。更新包会先备份当前源码，再覆盖到项目目录；
+  只改动了可热重载的模块时自动热重载，改到界面/协议文件时提示重启生效。
 - **日志**：控制台输出实时显示；每个账号的聊天记录写入 `logs/chats/<账号>.log`；
   日志与聊天记录文件超过 **16MB** 时自动舍弃最早的记录，保留末尾约一半继续写入。
 
@@ -112,15 +121,16 @@ Web 面板必须登录才能查看和操作。支持两种密钥，二者同时�
   有效 **10 分钟**；浏览器登录后页面右上角显示剩余时间，点「续约」可再延长
   10 分钟；游戏内私聊 `get`（仅限自动回复主人名单 masters）会以**私聊**回复
   当前密钥，私聊 `xy <密钥>` 可续约 10 分钟，私聊 `creat` 可生成新的临时密钥
-  （旧的临时密钥立即失效），私聊 `listkey` 可列出当前全部可用密钥；
+  （旧的临时密钥立即失效），私聊 `listkey` 可列出当前全部可用密钥，
+  私聊 `help` 可查看全部内置命令；
 - **永久密钥**：自定义、**永不过期**。桌面端「Web 密钥」对话框下方可填写并保存
   （至少 4 位，忽略大小写/空格/连字符），也可在网页面板「服务器」卡片里设置；
   登录时直接输入即可，无需续约。
 
 重新生成只会更换临时密钥，永久密钥不受影响；清除永久密钥会让用它登录的网页
 失效。两种密钥都保存在 `web_auth.json`（与 `config.json` 同级），该文件不要
-提交或外传。主人名单为空时，游戏内的 `get` / `xy` / `creat` / `listkey`
-命令会被忽略，并私聊提示先
+提交或外传。主人名单为空时，游戏内的 `get` / `xy` / `creat` / `listkey` /
+`info` / `help` 命令会被忽略，并私聊提示先
 配置主人名单。桌面端同启模式下只有一套账号，游戏内密钥命令由该进程处理；单独
 运行 Web 面板时则由 Web 进程处理（共用 `mcbot/keycmd.py`）。
 
@@ -169,9 +179,26 @@ Web 面板必须登录才能查看和操作。支持两种密钥，二者同时�
 - 为避免递归，`tell` / `msg` / `w` / `r` 等私聊类指令会被拒绝；
 - 没写指令（只私聊 `command`）时会私聊回复用法提示。
 
+#### 游戏内 info 指令
+
+同样只对主人名单生效：
+
+- 私聊 `info`：以一条私聊回复当前账号状态，包含机器人到服务器的延迟、
+  服务器 TPS、MSPT（估算）、生命值、饥饿值，以及机器人所在机器的
+  CPU 和内存用量；
+- TPS 由服务器下发的世界时间增量估算，MSPT 按 `1000/TPS` 换算，均为
+  客户端估算值；刚上线、还没收到时间包时会显示 `—`；
+- 与其它内置命令共用 2 秒冷却。
+
+#### 游戏内帮助
+
+私聊 `help`（仅限主人名单）会用一条私聊列出全部内置命令：密钥命令、传送点与
+定点守护命令、`info`、`command` 与 `help` 本身，句子由客户端自动折行；命令可带前导 `/`，
+与其它内置命令共用 2 秒冷却。
+
 #### 自定义回复文案
 
-机器人在游戏内说出去的话（`get`/`xy`/`creat`/`listkey`、`sethome`/`goto`/`delhome`/`listhome`、
+机器人在游戏内说出去的话（`get`/`xy`/`creat`/`listkey`、`help`、`info`、`sethome`/`goto`/`delhome`/`listhome`、
 `guard`/`unguard`、`command` 回执）全部来自 [`mcbot/messages.py`](mcbot/messages.py) 的默认
 `TEXTS` 表，可以不用改代码、直接在界面里改：
 
@@ -189,6 +216,27 @@ Web 面板必须登录才能查看和操作。支持两种密钥，二者同时�
 - 也可以直接改 `messages.py`，或运行 `python -m unittest tests.test_messages`
   自检占位符是否齐全。
 
+### 检测更新与热重载
+
+桌面端左侧「检测更新」页，或顶栏状态区的「检查更新」按钮：
+
+- **检查**：读取远端默认分支最新提交（GitHub API / Atom，直连失败自动走
+  `ghfast.top`、`gh-proxy.com`、`ghproxy.net`、`github.moeyy.xyz` 等加速站点），
+  与本地版本比较后显示提交、日期与更新说明；
+- **下载**：优先 `codeload.github.com`，失败依次尝试 GitHub 归档地址和各个代理；
+  下载包缓存在 `downloads/`；
+- **安装**：先备份到 `backups/backup-时间.zip`（最多保留 5 份），再把包内的
+  `mcbot/`、`tests/`、文档等覆盖到项目目录；`config.json`、`web_auth.json`、
+  `messages.json`、`logs/`、`downloads/`、`backups/` 不会被更新包覆盖；
+- **热重载**：安装后自动重载 `client`、`routes`、`messages`、`teleport`、
+  `keycmd` 等运行中模块，账号不需要重新登录；如果改动包含 `gui.py`、`theme.py`、
+  Web 前端或 `network.py` 这类启动时加载的文件，会标记「需要重启」，
+  重启后生效。也可以手动点「热重载」只重载模块；
+- **自动检查**：配置里的 `update_auto_check`（默认开启）在启动时自动检查一次，
+  如果上次检查已经超过 6 小时也会补查；`update_proxy` 可填写自定义前缀
+  （如 `https://ghfast.top/`），支持用 `{url}` 占位。
+- 更新源固定在 `mcbot/updater.py` 的 `OWNER/REPO`，可自行修改。
+
 ### 命令行（单账号聊天客户端）
 
 ```powershell
@@ -204,20 +252,27 @@ python -m mcbot --host <服务器地址> [--port 25565] [--username McBot]
 
 ## 目录结构
 
+```text
 McBot-py/
 ├── config.json          # GUI 配置（账号/线路/开关/自动回复）
 ├── messages.json        # 自定义游戏内文案覆盖（界面下载/上传后自动创建）
 ├── web_auth.json        # Web 登录密钥（临时/永久，自动创建）
+├── VERSION              # 当前程序版本（更新检查显示用）
 ├── requirements.txt     # 第三方依赖
+├── downloads/           # 更新包缓存（自动创建）
+├── backups/             # 更新前源码备份，最多保留 5 份（自动创建）
 ├── logs/                # 运行日志（GUI 日志 + 各账号聊天记录）
 ├── tests/               # 单元测试（python -m unittest）
 └── mcbot/
     ├── __main__.py      # CLI 入口（python -m mcbot）
     ├── gui.py           # PySide6 桌面端（python -m mcbot.gui，默认同启 Web）
+    ├── theme.py         # 桌面端深色主题（颜色、QSS、字体与补丁）
+    ├── updater.py       # 检测更新、代理下载、备份安装与模块热重载
     ├── webauth.py       # Web 登录密钥的生成/校验/续约（含永久密钥）
     ├── webui.py         # Web 控制台后端（python -m mcbot.webui 可单独运行）
     ├── web_bridge.py    # 同启桥接：Web 请求 → 桌面端账号（Qt 线程投递）
-    ├── keycmd.py        # 游戏内 get/xy/creat/listkey 私聊命令（GUI/Web 共用）
+    ├── keycmd.py        # 游戏内 get/xy/creat/listkey/help/info 私聊命令（GUI/Web 共用）
+    ├── serverstats.py   # TPS/MSPT 估算、CPU/内存采样与 info 状态文案
     ├── teleport.py      # 私聊 sethome/goto/delhome/listhome 流程（GUI/Web 共用）
     ├── chat_command.py  # 私聊 command 指令执行与回执转发（GUI/Web 共用）
     ├── messages.py      # 游戏内回复文案默认表（界面可下载/上传覆盖）

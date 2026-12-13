@@ -30,6 +30,7 @@ from .datatypes import (
     write_varint,
 )
 from .network import ConnectionClosed, MCConnection
+from .serverstats import ServerStats
 from .versions import VersionInfo, get_version, supported_versions
 
 # 登录阶段包 ID（固定，1.16+ 一致；来源 Protocol18.cs 行4383-4387）
@@ -211,6 +212,10 @@ class McBotClient:
         self.food = 20.0
         self.saturation = 5.0
 
+        # 服务器性能估算（UpdateTime 包）与连接 status ping 延迟
+        self.server_stats = ServerStats()
+        self.latency_ms: Optional[int] = None
+
         # 死亡自动复活（MCC AutoRespawn）：health<=0 时延迟 1 秒发 ClientStatus(0)
         self._respawn_pending = False
         self._respawn_timer: Optional[threading.Timer] = None
@@ -256,7 +261,10 @@ class McBotClient:
 
         先用 status ping 探测服务器协议版本，选择对应调色板（MCC GetVersion 等价）。
         """
+        status_started = time.perf_counter()
         status = self.ping_server(self.host, self.port, self.timeout)
+        self.latency_ms = int((time.perf_counter() - status_started) * 1000)
+        self.server_stats.reset()
         server_protocol = int(status["version"].get("protocol", LATEST_PROTOCOL))
         version = get_version(server_protocol)
         if version is None:
@@ -458,6 +466,9 @@ class McBotClient:
             self._handle_disguised_chat(buf)
         elif packet_id == v.in_id("play", "player_chat"):
             self._handle_player_chat(buf)
+        elif packet_id == v.in_id("play", "update_time"):
+            # world_age（long）：用于估算服务器 TPS
+            self.server_stats.update_time(buf.read_long())
         elif packet_id == v.in_id("play", "disconnect"):
             reason = render_component(_read_component(buf), self.color_enabled)
             raise ConnectionClosed(f"被服务器断开: {reason}")

@@ -5,46 +5,53 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>McBot · 登录</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%235b8cff'/%3E%3Ctext x='32' y='43' font-family='Segoe UI,Arial' font-size='26' font-weight='700' fill='white' text-anchor='middle'%3EMC%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%233f6685'/%3E%3Ctext x='32' y='41' font-family='Segoe UI,Arial' font-size='22' font-weight='600' fill='%23f2f5f8' text-anchor='middle'%3EMC%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="login-body">
-<div class="glow glow--blue"></div>
-<div class="glow glow--violet"></div>
-
+<div class="ambient" aria-hidden="true">
+  <span class="ambient__orb ambient__orb--a"></span>
+  <span class="ambient__orb ambient__orb--b"></span>
+  <span class="ambient__orb ambient__orb--c"></span>
+  <span class="ambient__grid"></span>
+</div>
 <main class="login-wrap">
-  <form class="card login-card" id="loginForm" autocomplete="off">
-    <div class="login-brand">
-      <div class="brand__logo">MC</div>
-      <div>
-        <h1>McBot 控制台</h1>
-        <p>需要访问密钥才能进入</p>
+  <section class="login-card">
+    <aside class="login-art">
+      <div class="brand">
+        <div class="brand__mark">MC</div>
+        <div class="brand__text"><strong>McBot</strong><span>Minecraft 多账号控制台</span></div>
       </div>
-    </div>
+      <div class="login-art__copy">
+        <h1>Web 控制台</h1>
+        <p>在浏览器里查看账号状态、收发游戏消息，并管理自动回复规则。</p>
+      </div>
+      <p class="login-art__foot">McBot · 本地控制台</p>
+    </aside>
 
-    <label class="login-field">
-      <span>访问密钥</span>
-      <input class="input" id="keyInput" placeholder="临时密钥或永久密钥"
-             spellcheck="false" autocomplete="off" autofocus>
-    </label>
+    <form class="login-form" id="loginForm" autocomplete="off">
+      <h2>登录</h2>
+      <p class="login-lead">输入桌面端生成的临时密钥，或你设置的永久密钥。</p>
 
-    <button class="btn primary login-submit" id="btnLogin" type="submit">
-      进入控制台
-    </button>
+      <label class="login-field">
+        <span>访问密钥</span>
+        <input class="input" id="keyInput" placeholder="粘贴临时密钥 / 永久密钥"
+               spellcheck="false" autocomplete="off" autofocus>
+      </label>
 
-    <p class="login-error" id="loginError" hidden></p>
+      <button class="btn primary login-submit" id="btnLogin" type="submit">进入控制台</button>
 
-    <div class="login-note">
-      <p>临时密钥有效期 <b>10 分钟</b>，到期后需要重新登录；</p>
-      <p>也可以在「Web 密钥」中设置<b>永久密钥</b>，自定义且永不过期。</p>
-      <p>续约：在面板右上角点「续约」，或在游戏内私聊机器人
-        <code>xy &lt;密钥&gt;</code>（仅临时密钥）。</p>
-      <p>获取密钥：在桌面端点「Web 密钥」生成/查看，或游戏内私聊
-        <code>get</code> / <code>listkey</code>（仅主人名单），
-        <code>creat</code> 可生成新的临时密钥。</p>
-    </div>
-  </form>
-  <p class="login-foot">McBot · 离线模式</p>
+      <p class="login-error" id="loginError" hidden></p>
+
+      <div class="login-note">
+        <p><b>临时密钥</b>有效期 10 分钟；右上角「续约」可再延长。</p>
+        <p><b>永久密钥</b>可在桌面端「Web 密钥」中设置，永不过期。</p>
+        <p>游戏内私聊机器人 <code>get</code> / <code>listkey</code> 获取密钥，
+          <code>creat</code> 生成临时密钥，<code>xy &lt;密钥&gt;</code> 续约。</p>
+        <p>私聊 <code>help</code> 查看全部内置命令。</p>
+      </div>
+    </form>
+  </section>
 </main>
 
 <script>

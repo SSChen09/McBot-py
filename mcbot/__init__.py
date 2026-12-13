@@ -5,4 +5,4 @@
 - 聊天栏显示：聊天组件(JSON) 解析、§ 颜色码渲染为 ANSI 终端颜色
 """
 
-__version__ = "0.1.0"
+from .version import VERSION as __version__  # noqa: E402

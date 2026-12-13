@@ -31,6 +31,14 @@ SAMPLE = {
     "z": 200.0,
     "radius": 64.0,
     "distance": 12.0,
+    "latency": "42ms",
+    "tps": "19.8",
+    "mspt": "51",
+    "health": "20",
+    "food": "18",
+    "cpu": "23",
+    "mem_used": "6.2",
+    "mem_total": "15.8",
 }
 
 _REF_RE = re.compile(r'messages\.text\(\s*"([^"]+)"')

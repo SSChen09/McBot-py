@@ -4,3 +4,7 @@ logs/
 __pycache__/
 *.pyc
 messages.json
+downloads/
+_update_staging/
+backups/
+.update_state.json
