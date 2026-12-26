@@ -140,6 +140,11 @@ class BotManager:
         self._chat_merger = ChatMerger(
             on_flush=self._flush_chat_line,
             schedule=self._schedule_chat_flush)
+        self._latency_lock = threading.Lock()
+        self._latency_ms: Optional[int] = None
+        self._latency_at = 0.0
+        self._latency_busy = False
+        self._latency_addr = ""
         self._load_config()
 
     # ---- 配置 ----
@@ -268,12 +273,13 @@ class BotManager:
                 else {"tps": None, "mspt": None})
         player_pings = serverstats.summarize_player_pings(
             first_client.get_player_pings() if first_client is not None else [])
+        latency = self._live_latency()
         return {
             "ok": True,
             "stats": {
                 "online": online, "total": len(accounts),
                 "addr": cfg["addr"], "seq": self._seq,
-                "latency": first_client.latency_ms if first_client else None,
+                "latency": latency,
                 "tps": perf.get("tps"), "mspt": perf.get("mspt"),
                 "player_pings": player_pings,
             },
@@ -681,8 +687,51 @@ class BotManager:
 
     # ---- 测速 ----
 
+    def _live_latency(self) -> Optional[int]:
+        """后台每 5 秒对当前线路做一次状态 ping，返回最近一次延迟。"""
+        addr = str(self.config.get("addr") or "").strip()
+        if not addr:
+            with self._latency_lock:
+                self._latency_addr = ""
+                self._latency_ms = None
+            return None
+        now = time.monotonic()
+        with self._latency_lock:
+            if self._latency_addr != addr:
+                self._latency_addr = addr
+                self._latency_ms = None
+                self._latency_at = 0.0
+            if not self._latency_busy and now - self._latency_at >= 5.0:
+                self._latency_busy = True
+                self._latency_at = now
+                threading.Thread(
+                    target=self._latency_worker, args=(addr,),
+                    daemon=True).start()
+            return self._latency_ms
+
+    def _latency_worker(self, addr: str) -> None:
+        ms: Optional[int] = None
+        try:
+            result = ping_target(addr)
+            if result.get("ok") and result.get("latency") is not None:
+                ms = int(result["latency"])
+        except Exception:
+            ms = None
+        with self._latency_lock:
+            if self._latency_addr == addr:
+                self._latency_ms = ms
+            self._latency_busy = False
+
     def ping(self, addr: str = "") -> Dict[str, Any]:
-        return ping_target(addr or self.config.get("addr", ""))
+        target = (addr or self.config.get("addr", "")).strip()
+        result = ping_target(target)
+        if result.get("ok") and result.get("latency") is not None:
+            with self._latency_lock:
+                if target == str(self.config.get("addr") or "").strip():
+                    self._latency_addr = target
+                    self._latency_ms = int(result["latency"])
+                    self._latency_at = time.monotonic()
+        return result
 
     @staticmethod
     def _parse_addr(addr: str) -> tuple:

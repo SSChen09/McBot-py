@@ -1949,6 +1949,8 @@ class MainWindow(QWidget):
 
         # 每 2 tick（~1s）：内存 + 网络速率
         if self._status_tick % 2 == 0:
+            # 同时刷新账号计数、TPS 与玩家延迟卡片（延迟卡片内部按 3 秒节流）
+            self._refresh_counters()
             try:
                 mem = psutil.virtual_memory()
                 self.status_sys.setText(
@@ -2946,7 +2948,10 @@ class MainWindow(QWidget):
             "stats": {
                 "online": online, "total": len(self.rows),
                 "addr": self.web_addr(), "seq": self._log_seq,
-                "latency": first_client.latency_ms if first_client else None,
+                "latency": (self._latency_ms
+                            if self._latency_ms is not None
+                            else (first_client.latency_ms
+                                  if first_client else None)),
                 "tps": perf.get("tps"), "mspt": perf.get("mspt"),
                 "player_pings": player_pings,
             },
