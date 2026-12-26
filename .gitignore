@@ -4,6 +4,7 @@ logs/
 __pycache__/
 *.pyc
 messages.json
+teleport_table.json
 downloads/
 _update_staging/
 backups/

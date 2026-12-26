@@ -64,6 +64,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "auto_respawn": True,
     "accounts": [],
     "auto_reply": {"enabled": False, "masters": [], "rules": []},
+    "teleport": {"main_account": "", "home_limit": 20, "auto_offline": True},
 }
 
 
@@ -133,9 +134,16 @@ class BotManager:
         self._logs: deque = deque(maxlen=1200)
         self._seq = 0
         self.config: Dict[str, Any] = dict(DEFAULT_CONFIG)
+        self.config["teleport"] = dict(DEFAULT_CONFIG["teleport"])
         self.auto_reply = AutoReplyEngine()
         self.key_commands = KeyCommandHandler()
-        self.teleport = TeleportService()
+        self.teleport = TeleportService(
+            table_path=BASE_DIR / "teleport_table.json",
+            is_online=self._teleport_is_online,
+            wake=self._teleport_wake,
+            send_to=self._teleport_send_to,
+            offline=self._teleport_offline,
+        )
         self.chat_commands = ChatCommandService()
         self._chat_merger = ChatMerger(
             on_flush=self._flush_chat_line,
@@ -149,6 +157,57 @@ class BotManager:
 
     # ---- 配置 ----
 
+    # ---- 传送路由 ----
+
+    def _teleport_is_online(self, name: str) -> bool:
+        with self._lock:
+            acc = self._by_name.get(name)
+            if acc is None:
+                return False
+            client = acc.client
+            return bool(acc.status == "在线" and client is not None
+                        and getattr(client, "running", False))
+
+    def _teleport_wake(self, name: str) -> None:
+        with self._lock:
+            acc = self._by_name.get(name)
+            if acc is None:
+                raise RuntimeError(f"账号 {name} 不存在")
+            if acc.status in ("在线", "连接中"):
+                return
+            if not self._line_addr(acc.line_no or self._current_line()):
+                raise RuntimeError("没有可用的服务器线路地址")
+        threading.Thread(
+            target=self._connect_one, args=(name,), daemon=True).start()
+
+    def _teleport_send_to(self, name: str, command: str) -> None:
+        self._send_command_to(name, command)
+
+    def _teleport_offline(self, name: str) -> None:
+        """任务结束：把本次唤醒的子账号自动下线。"""
+        with self._lock:
+            acc = self._by_name.get(name)
+        if acc is None:
+            return
+        self._log("system", f"[{name}] ⛔ 传送任务结束，自动下线", name)
+        self.disconnect([name], quiet=True)
+
+    def _sync_teleport(self) -> None:
+        with self._lock:
+            cfg = self.config.get("teleport") or {}
+            names = [a.name for a in self._accounts]
+            main_account = str(cfg.get("main_account") or "").strip()
+            try:
+                home_limit = int(cfg.get("home_limit") or 20)
+            except (TypeError, ValueError):
+                home_limit = 20
+            auto_offline = bool(cfg.get("auto_offline", True))
+        self.teleport.configure(
+            main_account=main_account,
+            home_limit=max(1, min(200, home_limit)),
+            accounts=names,
+            auto_offline=auto_offline)
+
     def _load_config(self) -> None:
         cfg = json.loads(json.dumps(DEFAULT_CONFIG))
         try:
@@ -161,6 +220,15 @@ class BotManager:
         for i in range(1, 5):
             cfg["lines"].setdefault(str(i), "")
         cfg["gap"] = max(1, int(cfg.get("gap") or 1))
+        teleport_cfg = cfg.get("teleport")
+        if not isinstance(teleport_cfg, dict):
+            teleport_cfg = {}
+        cfg["teleport"] = {
+            "main_account": str(teleport_cfg.get("main_account") or "").strip(),
+            "home_limit": max(1, min(200, int(
+                teleport_cfg.get("home_limit") or 20))),
+            "auto_offline": bool(teleport_cfg.get("auto_offline", True)),
+        }
         with self._lock:
             self.config = cfg
             self.auto_reply.load(cfg.get("auto_reply") or {})
@@ -171,6 +239,7 @@ class BotManager:
                 acc = BotAccount(name=name, password=str(item.get("password", "")))
                 self._accounts.append(acc)
                 self._by_name[name] = acc
+        self._sync_teleport()
         self._log("system", "Web 控制台已启动，配置已加载")
 
     def save_config(self) -> None:
@@ -180,6 +249,16 @@ class BotManager:
                 {"name": a.name, "password": a.password} for a in self._accounts
             ]
             cfg["auto_reply"] = self.auto_reply.to_dict()
+            cfg["teleport"] = {
+                "main_account": str(
+                    (self.config.get("teleport") or {}).get("main_account")
+                    or "").strip(),
+                "home_limit": int(
+                    (self.config.get("teleport") or {}).get("home_limit")
+                    or 20),
+                "auto_offline": bool(
+                    (self.config.get("teleport") or {}).get("auto_offline", True)),
+            }
             try:
                 CONFIG_FILE.write_text(
                     json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -301,6 +380,7 @@ class BotManager:
             acc = BotAccount(name=name, password=password or "")
             self._accounts.append(acc)
             self._by_name[name] = acc
+        self._sync_teleport()
         self.save_config()
         self._log("system", f"[系统] 已添加账号 {name}")
         return {"ok": True}
@@ -319,6 +399,7 @@ class BotManager:
             self._log("system", f"[系统] 已删除账号 {acc.name}")
             removed += 1
         if removed:
+            self._sync_teleport()
             self.save_config()
         return {"ok": True, "removed": removed}
 
@@ -767,6 +848,23 @@ class BotManager:
                     for acc in self._accounts:
                         acc.line_no = 0
                         acc.fail_count = 0
+            if "teleport" in data and isinstance(data["teleport"], dict):
+                tcfg = data["teleport"]
+                current = self.config.setdefault(
+                    "teleport", {"main_account": "", "home_limit": 20,
+                                 "auto_offline": True})
+                if "main_account" in tcfg:
+                    current["main_account"] = str(
+                        tcfg.get("main_account") or "").strip()
+                if "home_limit" in tcfg:
+                    try:
+                        current["home_limit"] = max(
+                            1, min(200, int(tcfg.get("home_limit") or 20)))
+                    except (TypeError, ValueError):
+                        pass
+                if "auto_offline" in tcfg:
+                    current["auto_offline"] = bool(tcfg.get("auto_offline"))
+                self._sync_teleport()
         self.save_config()
         return {"ok": True}
 

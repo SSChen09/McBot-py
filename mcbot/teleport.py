@@ -1,7 +1,10 @@
 """私聊传送点命令：sethome / goto / delhome / listhome / guard / unguard。
 
-传送点不再保存在本地文件：家列表以服务器为准，私聊 listhome 时机器人执行
-`/home`，收集服务器返回的家列表并转述给主人。
+传送点的存在与否仍以服务器为准；另外在运行目录维护一张归属表
+teleport_table.json（见 home_table.py），记录「家名称 → 保存它的账号」。
+主账号的家达到服务器上限（默认 20 个）后，sethome 会自动改由子账号保存；
+发到主账号的 goto/guard/delhome 若目标家属于子账号，会自动路由到对应子账号，
+子账号离线时先尝试唤醒上线。
 
 listhome 流程：
   1. 发送 /home，不执行任何传送；
@@ -20,7 +23,7 @@ goto 流程：
   2. /tpahere <发送者>，邀请发送者传送到机器人身边；
   3. 收到对方接受传送的提示后 /home home 回到出生点。
 
-delhome 流程：直接把 /delhome <名称> 交给服务器，不在本地记录任何内容。
+delhome 流程：把 /delhome <名称> 交给所属账号，并从归属表移除该记录。
 
 guard 流程（定点守护）：
   1. `guard <名称>`：执行 /home <名称>，到达后把落点记成守护坐标；
@@ -41,10 +44,12 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from . import messages
 from .chat_command import clean_text
+from .home_table import HomeTable
 from .keycmd import is_master
 
 SET_HOME = "sethome"
@@ -68,6 +73,14 @@ _GUARD_RESUME_DELAY = 3.0
 _MAX_LISTED_HOMES = 8
 # 私聊单条消息的安全长度（原版 /tell 上限 256 字符）。
 _MAX_CHAT_CHARS = 220
+# 服务器对每个账号的传送点数量上限（可通过构造参数覆盖）。
+_HOME_LIMIT = 20
+# 唤醒子账号后等待其上线、以及上线后等待自动登录完成的默认时间。
+_TIMEOUT_WAKE = 30.0
+_WAKE_POLL = 0.5
+_WAKE_SETTLE = 4.0
+# 被唤醒的子账号在流程结束后，等待这么久（留出 home home 生效）再自动下线。
+_OFFLINE_DELAY = 2.0
 
 _COMMAND_RE = re.compile(
     r"^(sethome|goto|delhome|listhome|guard|unguard)(?:\s+(.+))?$",
@@ -196,10 +209,25 @@ def _looks_home_set_ok(text: str, account: str) -> bool:
     return "home" in low and ("set" in low or "created" in low)
 
 
+def _looks_home_full(text: str, account: str) -> bool:
+    """服务器提示该账号的家数量已达上限。"""
+    if _is_self_echo(text, account):
+        return False
+    stripped = text.strip()
+    low = stripped.lower()
+    markers = ("上限", "已满", "达到最大", "已达最大", "最多只能", "最多只能设置",
+               "不能再设置", "数量已达", "数量达到", "没有更多空间",
+               "limit reached", "maximum", "too many homes", "home limit",
+               "max homes", "reached the limit")
+    return any(marker in stripped or marker in low for marker in markers)
+
+
 def _looks_home_set_failed(text: str, account: str) -> bool:
     """服务器对 /sethome 的失败回执（无效名称、已存在、花费不足等）。"""
     if _is_self_echo(text, account):
         return False
+    if _looks_home_full(text, account):
+        return True
     stripped = text.strip()
     low = stripped.lower()
     if "无效的家名称" in stripped or "家名称已存在" in stripped:
@@ -420,8 +448,14 @@ class _Job:
     send_command: Callable[[str], None]
     reply: Callable[[str, str], None]
     log: Callable[[str], None]
+    account: str = ""
+    requester: str = ""
+    requester_send: Optional[Callable[[str], None]] = None
+    tried: List[str] = field(default_factory=list)
     timer: Optional[threading.Timer] = None
+    poll_timer: Optional[threading.Timer] = None
     lines: List[str] = field(default_factory=list)
+    woken: bool = False          # 是否由本流程唤醒（结束后可自动下线）
 
 
 @dataclass
@@ -437,6 +471,7 @@ class _Guard:
     radius: float
     delay: float
     cooldown: float
+    requester: str = ""
     returning: bool = False
     last_attempt: float = 0.0
     token: int = 0
@@ -454,6 +489,10 @@ class TeleportService:
         timeout_accept: float = 90.0,
         timeout_saving: float = 3.0,
         timeout_list: float = 3.0,
+        timeout_wake: float = _TIMEOUT_WAKE,
+        wake_poll: float = _WAKE_POLL,
+        wake_settle: float = _WAKE_SETTLE,
+        offline_delay: float = _OFFLINE_DELAY,
         list_quiet: float = 0.6,
         return_delay: float = 1.0,
         cooldown: float = _COOLDOWN_SECONDS,
@@ -461,12 +500,25 @@ class TeleportService:
         guard_delay: float = _GUARD_DELAY,
         guard_cooldown: float = _GUARD_COOLDOWN,
         guard_resume_delay: float = _GUARD_RESUME_DELAY,
+        table_path: Optional[Path] = None,
+        main_account: str = "",
+        home_limit: int = _HOME_LIMIT,
+        accounts: Iterable[str] = (),
+        is_online: Optional[Callable[[str], bool]] = None,
+        wake: Optional[Callable[[str], None]] = None,
+        send_to: Optional[Callable[[str, str], None]] = None,
+        offline: Optional[Callable[[str], None]] = None,
+        auto_offline: bool = True,
     ) -> None:
         self.timeout_tpa = timeout_tpa
         self.timeout_home = timeout_home
         self.timeout_accept = timeout_accept
         self.timeout_saving = timeout_saving
         self.timeout_list = timeout_list
+        self.timeout_wake = timeout_wake
+        self.wake_poll = wake_poll
+        self.wake_settle = wake_settle
+        self.offline_delay = offline_delay
         self.list_quiet = list_quiet
         self.return_delay = return_delay
         self.cooldown = cooldown
@@ -474,12 +526,147 @@ class TeleportService:
         self.guard_delay = guard_delay
         self.guard_cooldown = guard_cooldown
         self.guard_resume_delay = guard_resume_delay
+        self.table = HomeTable(table_path) if table_path is not None else None
+        self.main_account = str(main_account or "").strip()
+        self.home_limit = max(1, int(home_limit or _HOME_LIMIT))
+        self.accounts: List[str] = []
+        self.is_online = is_online
+        self.wake = wake
+        self.send_to = send_to
+        self.offline = offline
+        self.auto_offline = bool(auto_offline)
+        self.set_accounts(accounts)
         self._jobs: Dict[str, _Job] = {}
         self._guards: Dict[str, _Guard] = {}
         self._last_pos: Dict[str, Tuple[float, float, float]] = {}
         self._last: Dict[str, float] = {}
+        self._offline_timers: Dict[str, threading.Timer] = {}
         self._token = 0
         self._lock = threading.RLock()
+
+    # ---- 配置与路由 ----
+
+    def set_accounts(self, accounts: Iterable[str]) -> None:
+        cleaned: List[str] = []
+        seen = set()
+        for raw in accounts or ():
+            name = str(raw or "").strip()
+            key = name.casefold()
+            if name and key not in seen:
+                seen.add(key)
+                cleaned.append(name)
+        self.accounts = cleaned
+
+    def configure(
+        self,
+        *,
+        main_account: Optional[str] = None,
+        home_limit: Optional[int] = None,
+        accounts: Optional[Iterable[str]] = None,
+        auto_offline: Optional[bool] = None,
+    ) -> None:
+        """运行时更新主账号、家数量上限与账号列表（Web/GUI 改配置后调用）。"""
+        if main_account is not None:
+            self.main_account = str(main_account or "").strip()
+        if home_limit is not None:
+            self.home_limit = max(1, int(home_limit or _HOME_LIMIT))
+        if accounts is not None:
+            self.set_accounts(accounts)
+        if auto_offline is not None:
+            self.auto_offline = bool(auto_offline)
+
+    @staticmethod
+    def _same(a: str, b: str) -> bool:
+        return str(a or "").strip().casefold() == str(b or "").strip().casefold()
+
+    def _is_online(self, account: str) -> bool:
+        if self.is_online is None:
+            return True
+        try:
+            return bool(self.is_online(account))
+        except Exception:
+            return False
+
+    def _can_route(self, requester: str, target: str) -> bool:
+        return self._same(requester, target) or self.send_to is not None
+
+    def _main_name(self) -> str:
+        """配置的主账号；留空时用账号列表里的第一个账号。"""
+        if self.main_account:
+            return self.main_account
+        return self.accounts[0] if self.accounts else ""
+
+    def _has_capacity(self, account: str) -> bool:
+        if self.table is None:
+            return True
+        if self.table.is_full(account):
+            return False
+        return len(self.table.homes_of(account)) < self.home_limit
+
+    def _pick_sethome_account(
+        self,
+        requester: str,
+        name: str,
+        exclude: Iterable[str] = (),
+    ) -> Optional[str]:
+        """选择保存新家的账号：请求者优先，满了再按配置顺序挑子账号。"""
+        excluded = {str(a or "").strip().casefold() for a in exclude}
+        excluded.discard("")
+        req_key = requester.strip().casefold()
+        if req_key not in excluded and self._has_capacity(requester):
+            return requester
+        if self.table is not None:
+            for owner in self.table.owners_of(name):
+                key = owner.casefold()
+                if (key not in excluded and self._can_route(requester, owner)
+                        and self._has_capacity(owner)):
+                    return owner
+        candidates = [
+            acc for acc in self.accounts
+            if acc.casefold() not in excluded
+            and not self._same(acc, requester)
+            and self._can_route(requester, acc)
+            and self._has_capacity(acc)
+        ]
+        if not candidates:
+            return None
+        # 主账号优先：子账号收到命令时也先消耗主账号的额度。
+        main_name = self._main_name()
+        candidates.sort(key=lambda acc: 0 if self._same(acc, main_name) else 1)
+        for acc in candidates:
+            if self._is_online(acc):
+                return acc
+        return candidates[0]
+
+    def _resolve_owner(
+        self,
+        requester: str,
+        name: str,
+        exclude: Iterable[str] = (),
+    ) -> str:
+        """按归属表找出处理该家的账号；表里没有则交给请求者（服务器为准）。"""
+        if self.table is None:
+            return requester
+        excluded = {str(a or "").strip().casefold() for a in exclude}
+        owners = self.table.owners_of(name)
+        # 请求者自己拥有时优先用请求者，避免无谓的路由。
+        if any(self._same(o, requester) for o in owners) and (
+                requester.strip().casefold() not in excluded):
+            return requester
+        others = [
+            o for o in owners
+            if o.casefold() not in excluded
+            and not self._same(o, requester)
+            and self._can_route(requester, o)
+        ]
+        if not others:
+            return requester
+        main_name = self._main_name()
+        others.sort(key=lambda acc: 0 if self._same(acc, main_name) else 1)
+        for owner in others:
+            if self._is_online(owner):
+                return owner
+        return others[0]
 
     # ---- 私聊命令入口 ----
 
@@ -569,37 +756,258 @@ class TeleportService:
                        "传送流程占用提示已通过私聊发送")
                 return True
 
-            if kind == DEL_HOME:
-                return self._delete_home(name, send_command, _reply, _log)
-
             if kind == SET_HOME:
-                job = self._new_job(
-                    account, SET_HOME, sender, name, "wait_tpa",
-                    send_command, reply, log)
-                if not self._send(job, f"tpa {sender}"):
-                    self._drop(account, job)
-                    _reply(messages.text("teleport.tpa_failed"),
-                           "tpa 发送失败提示已通过私聊发送")
+                target = self._pick_sethome_account(account, name)
+                if target is None:
+                    _reply(messages.text("teleport.homes_full", name=name),
+                           "传送点已满提示已通过私聊发送")
                     return True
-                _log(f"🧭 保存传送点「{name}」：已向 {sender} 发送 tpa")
-                _reply(messages.text("teleport.sethome_started", name=name),
-                       f"已开始保存传送点「{name}」")
-                self._arm(account, job, self.timeout_tpa, "wait_tpa")
+                self._launch(
+                    account, target, SET_HOME, sender, name,
+                    send_command, reply, log)
                 return True
 
-            job = self._new_job(
-                account, GOTO, sender, name, "wait_home",
+            target = self._resolve_owner(account, name)
+            self._launch(
+                account, target, kind, sender, name,
                 send_command, reply, log)
-            if not self._send(job, f"home {name}"):
-                self._drop(account, job)
-                _reply(messages.text("teleport.home_failed"),
-                       "home 发送失败提示已通过私聊发送")
-                return True
-            _log(f"🧭 前往传送点「{name}」：已向 {sender} 发送 home {name}")
-            _reply(messages.text("teleport.goto_started", name=name),
-                   f"已开始前往传送点「{name}」")
-            self._arm(account, job, self.timeout_home, "wait_home")
             return True
+
+    # ---- 流程启动（含唤醒与路由） ----
+
+    def _command_sender(
+        self,
+        requester: str,
+        target: str,
+        requester_send: Callable[[str], None],
+    ) -> Callable[[str], None]:
+        if self._same(requester, target):
+            return requester_send
+        if self.send_to is None:
+            raise RuntimeError("未配置跨账号命令发送")
+        return lambda command, acc=target: self.send_to(acc, command)
+
+    def _launch(
+        self,
+        requester: str,
+        target: str,
+        kind: str,
+        sender: str,
+        name: str,
+        requester_send: Callable[[str], None],
+        reply: Optional[Callable[[str, str], None]],
+        log: Optional[Callable[[str], None]],
+        tried: Optional[Iterable[str]] = None,
+    ) -> None:
+        """在 target 账号上启动一个流程；target 离线且非请求者时先唤醒。"""
+        tried_list = list(tried or [])
+        if not any(self._same(t, target) for t in tried_list):
+            tried_list.append(target)
+        if (not self._same(requester, target) and self.accounts
+                and not any(self._same(a, target) for a in self.accounts)):
+            if log:
+                log(f"❌ 传送路由失败：账号 {target} 不在已配置账号中")
+            if reply:
+                reply(messages.text("teleport.route_unknown", account=target),
+                      "无法路由提示已通过私聊发送")
+            return
+        try:
+            send_cmd = self._command_sender(requester, target, requester_send)
+        except Exception as exc:
+            if log:
+                log(f"❌ 无法路由到账号 {target}：{exc}")
+            if reply:
+                reply(messages.text("teleport.route_unknown", account=target),
+                      "无法路由提示已通过私聊发送")
+            return
+        with self._lock:
+            self._cancel_offline(target)
+            job = self._new_job(
+                target, kind, sender, name, "pending", send_cmd, reply, log,
+                requester=requester,
+                requester_send=requester_send, tried=tried_list)
+            if not self._same(requester, target) and not self._is_online(target):
+                if self.wake is None:
+                    self._drop(target, job)
+                    if reply:
+                        reply(messages.text(
+                                  "teleport.route_offline", name=name,
+                                  account=target),
+                              "子账号离线提示已通过私聊发送")
+                    return
+                try:
+                    self.wake(target)
+                except Exception as exc:
+                    self._drop(target, job)
+                    if log:
+                        log(f"❌ 唤醒子账号 {target} 失败：{exc}")
+                    if reply:
+                        reply(messages.text(
+                                  "teleport.wake_failed", name=name,
+                                  account=target),
+                              "唤醒失败提示已通过私聊发送")
+                    return
+                job.woken = True
+                if log:
+                    log(f"⚡ 正在唤醒子账号 {target} 处理传送点「{name}」")
+                if reply:
+                    reply(messages.text(
+                              "teleport.route_wake", name=name,
+                              account=target),
+                          "唤醒子账号提示已通过私聊发送")
+                job.stage = "wait_online"
+                self._arm(target, job, self.timeout_wake, "wait_online")
+                self._schedule_wake_poll(target, job)
+                return
+            self._send_initial(target, job)
+
+    def _send_initial(self, account: str, job: _Job) -> None:
+        """账号在线后发送流程的第一步命令。"""
+        kind = job.kind
+        if kind == SET_HOME:
+            command = f"tpa {job.sender}"
+            stage, timeout = "wait_tpa", self.timeout_tpa
+            if self._same(job.account, job.requester):
+                reply_text = messages.text(
+                    "teleport.sethome_started", name=job.name)
+            else:
+                reply_text = messages.text(
+                    "teleport.sethome_routed", name=job.name,
+                    account=job.account)
+            log_text = f"🧭 保存传送点「{job.name}」：已向 {job.sender} 发送 tpa"
+        elif kind == GOTO:
+            command = f"home {job.name}"
+            stage, timeout = "wait_home", self.timeout_home
+            reply_text = messages.text("teleport.goto_started", name=job.name)
+            log_text = f"🧭 前往传送点「{job.name}」：已向 {job.sender} 发送 home {job.name}"
+        elif kind == GUARD:
+            command = f"home {job.name}"
+            stage, timeout = "wait_guard", self.timeout_home
+            reply_text = messages.text("teleport.guard_going", name=job.name)
+            log_text = f"🧭 定点守护：先前往传送点「{job.name}」"
+        elif kind == DEL_HOME:
+            try:
+                job.send_command(f"delhome {job.name}")
+            except Exception as exc:
+                job.log(f"❌ 删除传送点「{job.name}」失败：{exc}")
+                job.reply(messages.text("teleport.delhome_failed"),
+                          "delhome 发送失败提示已通过私聊发送")
+                self._drop(account, job)
+                return
+            if self.table is not None:
+                self.table.remove(account, job.name)
+            job.log(f"🧭 已让服务器删除传送点「{job.name}」")
+            job.reply(_fit_chat(messages.text(
+                          "teleport.delhome_done", name=job.name)),
+                      f"已删除传送点「{job.name}」")
+            self._drop(account, job)
+            return
+        else:
+            return
+        if not self._send(job, command):
+            self._drop(account, job)
+            key = ("teleport.tpa_failed" if kind == SET_HOME
+                   else "teleport.home_failed")
+            job.reply(messages.text(key), "发送失败提示已通过私聊发送")
+            return
+        job.stage = stage
+        if not self._same(job.account, job.requester):
+            job.log(f"🔄 已路由到账号 {job.account} 执行 {kind}「{job.name}」")
+        job.log(log_text)
+        job.reply(reply_text, "传送点提示已通过私聊发送")
+        self._arm(account, job, timeout, stage)
+
+    def _schedule_wake_poll(
+        self,
+        account: str,
+        job: _Job,
+        delay: Optional[float] = None,
+    ) -> None:
+        timer = threading.Timer(
+            self.wake_poll if delay is None else max(0.0, delay),
+            self._wake_poll, args=(account, job.token))
+        timer.daemon = True
+        job.poll_timer = timer
+        timer.start()
+
+    def _wake_poll(self, account: str, token: int) -> None:
+        with self._lock:
+            job = self._jobs.get(account)
+            if job is None or job.token != token:
+                return
+            if job.stage == "wait_ready":
+                self._cancel_poll(job)
+                self._send_initial(account, job)
+                return
+            if job.stage != "wait_online":
+                return
+            if not self._is_online(account):
+                self._schedule_wake_poll(account, job)
+                return
+            self._cancel_poll(job)
+            job.stage = "wait_ready"
+            self._schedule_wake_poll(account, job, delay=self.wake_settle)
+
+    def _retry_missing(self, account: str, job: _Job) -> bool:
+        """服务器说当前账号没有这个家：从表里移除并尝试其他账号。"""
+        if self.table is not None:
+            self.table.remove(account, job.name)
+        tried = {t.casefold() for t in job.tried} | {account.casefold()}
+        candidates: List[str] = []
+        if self.table is not None:
+            candidates.extend(self.table.owners_of(job.name))
+        if job.requester and job.requester.casefold() not in tried:
+            candidates.append(job.requester)
+        # 归属表可能落后于服务器（例如升级前就存在的家、或子账号已创建但
+        # 表里还没记录）：把配置里的其他账号也作为候选依次探测。
+        for acc in self.accounts:
+            candidates.append(acc)
+        seen = set()
+        target: Optional[str] = None
+        for cand in candidates:
+            key = cand.casefold()
+            if key in tried or key in seen:
+                continue
+            seen.add(key)
+            if not self._same(cand, job.requester) and self.send_to is None:
+                continue
+            if target is None:
+                target = cand
+            if self._is_online(cand):
+                target = cand
+                break
+        if target is None:
+            return False
+        self._drop(account, job)
+        job.log(f"🔁 传送点「{job.name}」不在 {account} 上，尝试路由到 {target}")
+        self._launch(
+            job.requester, target, job.kind, job.sender, job.name,
+            job.requester_send or job.send_command, job.reply, job.log,
+            tried=list(job.tried) + [account])
+        return True
+
+    def _handle_home_full(self, account: str, job: _Job, reason: str) -> None:
+        """sethome 被服务器以“数量已达上限”拒绝：标记满额并改选子账号。"""
+        if self.table is not None:
+            self.table.set_full(account, True)
+        self._drop(account, job)
+        job.log(f"⚠ 账号 {account} 传送点已达上限：{reason}")
+        requester = job.requester or account
+        exclude = list(job.tried) + [account]
+        candidate = self._pick_sethome_account(requester, job.name, exclude)
+        if candidate is None or self._same(candidate, account):
+            job.reply(messages.text("teleport.homes_full", name=job.name),
+                      "传送点已满提示已通过私聊发送")
+            self._home_now(job)
+            return
+        job.reply(messages.text(
+                      "teleport.sethome_retry", name=job.name,
+                      account=account, next=candidate),
+                  "满额改由子账号提示已通过私聊发送")
+        self._launch(
+            requester, candidate, SET_HOME, job.sender, job.name,
+            job.requester_send or job.send_command, job.reply, job.log,
+            tried=list(job.tried) + [account])
 
     def _start_guard(
         self,
@@ -634,31 +1042,26 @@ class TeleportService:
                   "名称包含空格提示已通过私聊发送")
             return True
 
+        home_account = account
+        if coords is None:
+            # 按归属表把“先去某个家”路由到拥有它的账号。
+            home_account = self._resolve_owner(account, target)
         with self._lock:
-            guard = self._guards.get(account)
+            guard = self._guards.get(home_account)
             if guard is not None:
                 reply(messages.text("teleport.guard_already", name=guard.name),
                       "已在定点守护提示已通过私聊发送")
                 return True
-            if account in self._jobs:
+            if account in self._jobs or home_account in self._jobs:
                 reply(messages.text("teleport.busy"),
                       "传送流程占用提示已通过私聊发送")
                 return True
 
             if coords is None:
                 # 先去这个家，到达后用落点当守护坐标。
-                job = self._new_job(
-                    account, GUARD, sender, target, "wait_guard",
+                self._launch(
+                    account, home_account, GUARD, sender, target,
                     send_command, reply, log)
-                if not self._send(job, f"home {target}"):
-                    self._drop(account, job)
-                    reply(messages.text("teleport.home_failed"),
-                          "home 发送失败提示已通过私聊发送")
-                    return True
-                log(f"🧭 定点守护：先前往传送点「{target}」")
-                reply(messages.text("teleport.guard_going", name=target),
-                      f"正在前往传送点「{target}」")
-                self._arm(account, job, self.timeout_home, "wait_guard")
                 return True
 
             guard = _Guard(
@@ -687,12 +1090,25 @@ class TeleportService:
     ) -> bool:
         """unguard：取消守护，也取消尚未到达的 guard 流程。"""
         with self._lock:
-            guard = self._guards.pop(account, None)
+            guard_account = account
+            guard = self._guards.get(account)
+            if guard is None:
+                # guard 可能被路由到拥有该家的子账号上，按发起者找回。
+                for acc, item in self._guards.items():
+                    if self._same(item.requester, account):
+                        guard_account, guard = acc, item
+                        break
             job = self._jobs.get(account)
+            if job is None:
+                for acc, item in self._jobs.items():
+                    if item.kind == GUARD and self._same(item.requester, account):
+                        job = item
+                        break
             pending = job is not None and job.kind == GUARD
             if pending:
-                self._drop(account, job)
+                self._drop(job.account or account, job)
             if guard is not None:
+                self._guards.pop(guard_account, None)
                 self._cancel_guard_timer(guard)
                 log(f"🧭 已取消传送点「{guard.name}」的定点守护")
                 reply(messages.text("teleport.unguard_done"),
@@ -713,11 +1129,17 @@ class TeleportService:
     ) -> bool:
         with self._lock:
             guard = self._guards.get(account)
+            guard_account = account
+            if guard is None:
+                for acc, item in self._guards.items():
+                    if self._same(item.requester, account):
+                        guard_account, guard = acc, item
+                        break
             if guard is None:
                 reply(messages.text("teleport.guard_status_none"),
                       "定点守护状态已通过私聊发送")
                 return True
-            pos = self._last_pos.get(account)
+            pos = self._last_pos.get(guard_account)
             distance = ("未知" if pos is None
                         else f"{_distance_to(guard, *pos):.0f}")
             reply(_fit_chat(messages.text(
@@ -802,7 +1224,9 @@ class TeleportService:
             name=job.name, x=x, y=y, z=z,
             send_command=job.send_command, log=job.log,
             radius=self.guard_radius, delay=self.guard_delay,
-            cooldown=self.guard_cooldown)
+            cooldown=self.guard_cooldown, requester=job.requester)
+        # 守护是长期任务，不能被“任务结束自动下线”打断。
+        self._cancel_offline(account)
         job.log(f"🛡 已到达传送点「{job.name}」，坐标 "
                 f"({_fmt_coord(x)}, {_fmt_coord(y)}, {_fmt_coord(z)})，开始定点守护")
         job.reply(messages.text(
@@ -829,6 +1253,9 @@ class TeleportService:
             if job.kind == SET_HOME and job.stage == "saving":
                 if _looks_home_set_failed(text, account):
                     reason = " ".join(text.split())
+                    if _looks_home_full(text, account):
+                        self._handle_home_full(account, job, reason)
+                        return
                     self._drop(account, job)
                     job.log(f"❌ 保存传送点「{job.name}」失败：{reason}")
                     job.reply(messages.text(
@@ -842,6 +1269,8 @@ class TeleportService:
                 return
             if job.kind == GUARD and job.stage == "wait_guard":
                 if _is_home_missing_reply(text, account, job.name):
+                    if self._retry_missing(account, job):
+                        return
                     self._drop(account, job)
                     job.log(f"❌ 服务器上不存在传送点「{job.name}」")
                     job.reply(messages.text(
@@ -852,6 +1281,8 @@ class TeleportService:
                 return
             if job.stage == "wait_home":
                 if _is_home_missing_reply(text, account, job.name):
+                    if self._retry_missing(account, job):
+                        return
                     self._drop(account, job)
                     job.log(f"❌ 服务器上不存在传送点「{job.name}」")
                     job.reply(messages.text(
@@ -882,11 +1313,18 @@ class TeleportService:
         定点守护本身保留：重连后仍会生效，只暂停它的定时器。
         """
         with self._lock:
-            job = self._jobs.pop(account, None)
-            if job is not None:
-                self._cancel_timer(job)
-                if reason:
-                    job.log(f"传送流程已取消：{reason}")
+            for acc, job in list(self._jobs.items()):
+                if (self._same(acc, account)
+                        or self._same(job.requester, account)):
+                    self._jobs.pop(acc, None)
+                    self._cancel_timer(job)
+                    if reason:
+                        job.log(f"传送流程已取消：{reason}")
+                    if job.woken and not self._same(acc, account):
+                        self._schedule_offline(acc, job)
+                    else:
+                        self._cancel_offline(acc)
+            self._cancel_offline(account)
             guard = self._guards.get(account)
             if guard is not None:
                 self._cancel_guard_timer(guard)
@@ -900,9 +1338,12 @@ class TeleportService:
                 self._cancel_timer(job)
             for guard in list(self._guards.values()):
                 self._cancel_guard_timer(guard)
+            for timer in list(self._offline_timers.values()):
+                timer.cancel()
             self._jobs.clear()
             self._guards.clear()
             self._last_pos.clear()
+            self._offline_timers.clear()
 
     # ---- 内部实现 ----
 
@@ -916,6 +1357,9 @@ class TeleportService:
         send_command: Callable[[str], None],
         reply: Optional[Callable[[str, str], None]],
         log: Optional[Callable[[str], None]],
+        requester: str = "",
+        requester_send: Optional[Callable[[str], None]] = None,
+        tried: Optional[List[str]] = None,
     ) -> _Job:
         self._token += 1
         job = _Job(
@@ -928,6 +1372,10 @@ class TeleportService:
             reply=reply if reply is not None else (lambda text, log_text="": None),
             log=log if log is not None else (lambda text: None),
         )
+        job.account = account
+        job.requester = requester or account
+        job.requester_send = requester_send or send_command
+        job.tried = list(tried or [])
         self._jobs[account] = job
         return job
 
@@ -947,6 +1395,8 @@ class TeleportService:
         """确认传送点已保存，并安排回出生点。"""
         job.stage = "return_home"
         self._cancel_timer(job)
+        if self.table is not None:
+            self.table.add(account, job.name)
         job.log(f"✅ 传送点「{job.name}」已保存")
         job.reply(messages.text("teleport.saved_done", name=job.name),
                   f"传送点「{job.name}」已保存")
@@ -957,11 +1407,20 @@ class TeleportService:
         self._drop(account, job)
         joined = "；".join(job.lines)
         # 先识别“你还没有家”这类空列表提示，避免把整句话当成家名称。
-        if any(marker in joined.lower() for marker in _EMPTY_MARKERS):
+        empty = any(marker in joined.lower() for marker in _EMPTY_MARKERS)
+        names = [] if empty else parse_home_names(job.lines)
+        if self.table is not None:
+            if empty:
+                self.table.set_homes(account, [])
+                self.table.set_full(account, False)
+            elif names:
+                self.table.set_homes(account, names)
+                if len(names) < self.home_limit:
+                    self.table.set_full(account, False)
+        if empty:
             text = messages.text("teleport.home_empty")
             job.log("🧭 listhome：服务器上没有家")
         else:
-            names = parse_home_names(job.lines)
             if names:
                 text = format_home_list(names)
                 job.log(f"🧭 listhome：服务器返回 {len(names)} 个家")
@@ -986,6 +1445,15 @@ class TeleportService:
         if job.timer is not None:
             job.timer.cancel()
             job.timer = None
+        if job.poll_timer is not None:
+            job.poll_timer.cancel()
+            job.poll_timer = None
+
+    @staticmethod
+    def _cancel_poll(job: _Job) -> None:
+        if job.poll_timer is not None:
+            job.poll_timer.cancel()
+            job.poll_timer = None
 
     def _drop(self, account: str, job: _Job) -> None:
         self._cancel_timer(job)
@@ -994,6 +1462,46 @@ class TeleportService:
         # 传送流程结束后再恢复定点守护判断，避免流程中途被自动返回打断。
         if self._guards.get(account) is not None:
             self._schedule_guard_check(account, self.guard_resume_delay)
+        self._schedule_offline(account, job)
+
+    # ---- 被唤醒子账号的自动下线 ----
+
+    def _schedule_offline(self, account: str, job: _Job) -> None:
+        """流程结束后，把本次被唤醒的子账号延迟下线。"""
+        if (not self.auto_offline or not job.woken or self.offline is None
+                or self._same(account, job.requester)
+                or self._guards.get(account) is not None):
+            return
+        if account in self._jobs:
+            return
+        self._cancel_offline(account)
+        timer = threading.Timer(
+            max(0.0, self.offline_delay), self._do_offline, args=(account,))
+        timer.daemon = True
+        self._offline_timers[account] = timer
+        timer.start()
+
+    def _cancel_offline(self, account: str) -> None:
+        timer = self._offline_timers.pop(account, None)
+        if timer is not None:
+            timer.cancel()
+
+    def _do_offline(self, account: str) -> None:
+        with self._lock:
+            timer = self._offline_timers.pop(account, None)
+            if timer is None:
+                return
+            if (account in self._jobs
+                    or self._guards.get(account) is not None
+                    or not self._is_online(account)):
+                return
+            callback = self.offline
+        if callback is None:
+            return
+        try:
+            callback(account)
+        except Exception:
+            pass
 
     # ---- 定点守护内部实现 ----
 
@@ -1087,6 +1595,14 @@ class TeleportService:
             if job is None or job.token != token or job.stage != stage:
                 return
             self._cancel_timer(job)
+            if stage in ("wait_online", "wait_ready"):
+                self._drop(account, job)
+                job.log(f"⌛ 等待子账号 {account} 上线超时（{job.name}）")
+                job.reply(messages.text(
+                              "teleport.wake_timeout",
+                              name=job.name, account=account),
+                          "唤醒超时提示已通过私聊发送")
+                return
             if stage == "return_home":
                 self._drop(account, job)
                 self._home_now(job)

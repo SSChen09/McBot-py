@@ -233,6 +233,8 @@ class Bridge(QObject):
     private = Signal(str, str)   # (账号, 聊天原文) → 私聊检测/自动回复
     teleported = Signal(str, float, float, float)  # (账号, x, y, z) → 传送点流程
     chat = Signal(str, str)      # (账号, 聊天原文) → 传送点流程读取服务器回执
+    teleport_wake = Signal(str)  # (账号) → 主线程唤醒离线的子账号
+    teleport_offline = Signal(str)  # (账号) → 主线程把任务结束的子账号自动下线
 
 
 class PingChart(QWidget):
@@ -443,7 +445,13 @@ class MainWindow(QWidget):
         # 游戏内 get/xy 命令（与 Web 端共用同一套逻辑）
         self.key_commands = KeyCommandHandler()
         # 私聊 sethome/goto 传送点流程（与 Web 端共用同一套逻辑）
-        self.teleport = TeleportService()
+        self.teleport = TeleportService(
+            table_path=CONFIG_FILE.parent / "teleport_table.json",
+            is_online=self._teleport_is_online,
+            wake=self._teleport_wake,
+            send_to=self._send_command_to,
+            offline=self._teleport_offline,
+        )
         # 私聊 command <指令>：执行并把服务器回执转发给发送者（与 Web 端共用）
         self.chat_commands = ChatCommandService()
 
@@ -475,6 +483,10 @@ class MainWindow(QWidget):
             self.chat_commands.on_chat, Qt.QueuedConnection)
         self.bridge.teleported.connect(
             self.teleport.on_teleport, Qt.QueuedConnection)
+        self.bridge.teleport_wake.connect(
+            self._teleport_wake_slot, Qt.QueuedConnection)
+        self.bridge.teleport_offline.connect(
+            self._teleport_offline_slot, Qt.QueuedConnection)
 
         # 在线更新 / 热重载服务：网络请求全部在后台线程，界面只轮询状态
         self.updater = update_service.UpdateService(
@@ -1050,6 +1062,28 @@ class MainWindow(QWidget):
         gap_row.addWidget(btn_gap)
         gap_row.addStretch(1)
         ac.addLayout(gap_row)
+
+        tp_row = QHBoxLayout()
+        tp_row.setSpacing(8)
+        tp_row.addWidget(self._form_label("主账号"))
+        self.input_main = QLineEdit()
+        self.input_main.setPlaceholderText("主 bot 账号名（可选）")
+        self.input_main.setMinimumWidth(130)
+        tp_row.addWidget(self.input_main, 1)
+        tp_row.addWidget(self._form_label("传送点上限"))
+        self.spin_home_limit = QSpinBox()
+        self.spin_home_limit.setRange(1, 200)
+        self.spin_home_limit.setValue(20)
+        self.spin_home_limit.setFixedWidth(80)
+        tp_row.addWidget(self.spin_home_limit)
+        self.cb_auto_offline = QCheckBox("任务后自动下线")
+        self.cb_auto_offline.setChecked(True)
+        self.cb_auto_offline.setToolTip(
+            "被唤醒的子账号完成传送任务后自动下线（守护任务除外）")
+        self.cb_auto_offline.toggled.connect(lambda _=False: self._sync_teleport())
+        tp_row.addWidget(self.cb_auto_offline)
+        tp_row.addStretch(1)
+        ac.addLayout(tp_row)
         return card
 
     def _build_tips_card(self) -> QFrame:
@@ -1838,6 +1872,64 @@ class MainWindow(QWidget):
             raise RuntimeError("账号未在线")
         client.send_command(command)
 
+    # ---- 传送路由（主账号 + 子账号共享传送点） ----
+
+    def _teleport_is_online(self, name: str) -> bool:
+        row = self.row_index.get(name)
+        if row is None:
+            return False
+        client = row.client
+        return bool(row.status == "在线" and client is not None
+                    and getattr(client, "running", False))
+
+    def _teleport_wake(self, name: str) -> None:
+        """后台线程调用：通过 Qt 信号切回主线程启动账号。"""
+        self.bridge.teleport_wake.emit(name)
+
+    def _teleport_wake_slot(self, name: str) -> None:
+        row = self.row_index.get(name)
+        if row is None:
+            self.log("system", f"[{name}] ⚠ 传送路由失败：账号不存在")
+            return
+        self._start_account(name)
+
+    def _teleport_offline(self, name: str) -> None:
+        """后台线程调用：任务结束，把被唤醒的子账号切回主线程下线。"""
+        self.bridge.teleport_offline.emit(name)
+
+    def _teleport_offline_slot(self, name: str) -> None:
+        row = self.row_index.get(name)
+        if row is None or row.status not in ("在线", "连接中"):
+            return
+        row.manual_stop = True
+        row.fail_count = 0
+        if row.client is not None:
+            try:
+                row.client.disconnect()
+            except Exception:
+                pass
+            row.client = None
+        row.set_status("离线")
+        self.log("system", f"[{name}] ⛔ 传送任务结束，自动下线")
+        self._refresh_counters()
+
+    def _sync_teleport(self) -> None:
+        names = [r.account_name for r in self.rows]
+        main_account = self.input_main.text().strip() if hasattr(
+            self, "input_main") else ""
+        try:
+            home_limit = int(self.spin_home_limit.value()) if hasattr(
+                self, "spin_home_limit") else 20
+        except (TypeError, ValueError):
+            home_limit = 20
+        auto_offline = (self.cb_auto_offline.isChecked()
+                        if hasattr(self, "cb_auto_offline") else True)
+        self.teleport.configure(
+            main_account=main_account,
+            home_limit=max(1, min(200, home_limit)),
+            accounts=names,
+            auto_offline=auto_offline)
+
     def _reply_teleport(self, name: str, sender: str, text: str,
                         log_text: str = "") -> None:
         """传送流程的私聊回复：可能在定时器线程执行，日志走信号桥。"""
@@ -2378,6 +2470,7 @@ class MainWindow(QWidget):
         self.row_index[name] = row
         # 插到末尾 stretch 之前
         self.list_lay.insertWidget(self.list_lay.count() - 1, row)
+        self._sync_teleport()
 
     def add_account(self) -> None:
         name = self.input_name.text().strip()
@@ -2415,6 +2508,7 @@ class MainWindow(QWidget):
             self.list_lay.removeWidget(row)
             row.deleteLater()
             self.log("system", f"[系统] 已删除账号 {row.account_name}")
+        self._sync_teleport()
         self._refresh_counters()
 
     def _refresh_counters(self) -> None:
@@ -2850,6 +2944,11 @@ class MainWindow(QWidget):
                 for r in self.rows
             ],
             "auto_reply": self.auto_reply.to_dict(),
+            "teleport": {
+                "main_account": self.input_main.text().strip(),
+                "home_limit": int(self.spin_home_limit.value()),
+                "auto_offline": self.cb_auto_offline.isChecked(),
+            },
             "update_auto_check": self.cb_update_auto.isChecked(),
             "update_proxy": self.input_proxy.text().strip(),
         }
@@ -2863,10 +2962,12 @@ class MainWindow(QWidget):
 
     def load_config(self) -> None:
         if not CONFIG_FILE.exists():
+            self._sync_teleport()
             return
         try:
             cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            self._sync_teleport()
             return
         for key, addr in (cfg.get("lines") or {}).items():
             try:
@@ -2894,6 +2995,17 @@ class MainWindow(QWidget):
         if "auto_reply" in cfg:
             self.auto_reply.load(cfg["auto_reply"])
             self._load_rules_to_table()
+        tcfg = cfg.get("teleport")
+        if isinstance(tcfg, dict):
+            self.input_main.setText(str(tcfg.get("main_account") or "").strip())
+            try:
+                self.spin_home_limit.setValue(
+                    max(1, min(200, int(tcfg.get("home_limit") or 20))))
+            except (TypeError, ValueError):
+                pass
+            if "auto_offline" in tcfg:
+                self.cb_auto_offline.setChecked(bool(tcfg.get("auto_offline")))
+        self._sync_teleport()
         if "update_auto_check" in cfg:
             self.cb_update_auto.setChecked(bool(cfg["update_auto_check"]))
         if "update_proxy" in cfg:
@@ -2964,6 +3076,10 @@ class MainWindow(QWidget):
                 "auto_reconnect": self.cb_reconnect.isChecked(),
                 "auto_login": self.cb_login.isChecked(),
                 "auto_respawn": self.cb_respawn.isChecked(),
+                "teleport": {
+                    "main_account": self.input_main.text().strip(),
+                    "home_limit": int(self.spin_home_limit.value()),
+                },
             },
             "auto_reply": self.auto_reply.to_dict(),
             "logs": logs,
@@ -2997,6 +3113,7 @@ class MainWindow(QWidget):
             self.log("system", f"[系统] 已删除账号 {row.account_name}（来自 Web）")
             removed += 1
         if removed:
+            self._sync_teleport()
             self._refresh_counters()
             self.save_config()
         return {"ok": True, "removed": removed}
@@ -3094,6 +3211,20 @@ class MainWindow(QWidget):
         for row in self.rows:   # 自动重生开关立即生效
             if row.client is not None:
                 row.client.auto_respawn = self.cb_respawn.isChecked()
+        tcfg = data.get("teleport")
+        if isinstance(tcfg, dict):
+            if "main_account" in tcfg:
+                self.input_main.setText(
+                    str(tcfg.get("main_account") or "").strip())
+            if "home_limit" in tcfg:
+                try:
+                    self.spin_home_limit.setValue(
+                        max(1, min(200, int(tcfg.get("home_limit") or 20))))
+                except (TypeError, ValueError):
+                    pass
+            if "auto_offline" in tcfg:
+                self.cb_auto_offline.setChecked(bool(tcfg.get("auto_offline")))
+            self._sync_teleport()
         self._refresh_counters()
         self.save_config()
         return {"ok": True}

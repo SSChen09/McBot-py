@@ -126,6 +126,24 @@ TEXTS: Dict[str, str] = {
     ),
     "teleport.unguard_done": "喵～已经取消定点守护啦，本喵自由了！",
     "teleport.unguard_none": "喵？本喵现在没有在定点守护呢。",
+    "teleport.route_wake": (
+        "喵～传送点「{name}」在子账号 {account} 上，本喵先唤醒它上线，稍等一下～"
+    ),
+    "teleport.route_offline": (
+        "喵…传送点「{name}」在子账号 {account} 上，但它不在线，本喵也叫不醒它。"
+    ),
+    "teleport.wake_failed": "喵呜，唤醒子账号 {account} 失败，传送点「{name}」暂时处理不了。",
+    "teleport.wake_timeout": "喵…子账号 {account} 迟迟没有上线，传送点「{name}」这次取消啦。",
+    "teleport.homes_full": (
+        "喵呜，本喵和子账号的传送点都存满啦，没有位置保存「{name}」了。"
+    ),
+    "teleport.sethome_routed": (
+        "喵～本喵的传送点已满，这次交给子账号 {account} 去保存「{name}」啦。"
+    ),
+    "teleport.sethome_retry": (
+        "喵，账号 {account} 的传送点已满，改由 {next} 保存「{name}」～"
+    ),
+    "teleport.route_unknown": "喵？没有名为 {account} 的子账号可以处理这个传送点。",
 
     # ---- 网页密钥：get / xy / creat / listkey / help ----
     "keycmd.no_masters": "喵？主人名单还没配置，本喵不能把密钥交给任何人哦。",

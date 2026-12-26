@@ -460,6 +460,10 @@ function syncConfigForm(config) {
   $("#optReconnect").checked = !!config.auto_reconnect;
   $("#optLogin").checked = !!config.auto_login;
   $("#optRespawn").checked = !!config.auto_respawn;
+  const tp = config.teleport || {};
+  $("#tpMain").value = tp.main_account || "";
+  $("#tpLimit").value = tp.home_limit || 20;
+  $("#tpAutoOffline").checked = tp.auto_offline !== false;
   renderLines();
 }
 
@@ -481,6 +485,11 @@ const saveSettingsNow = async () => {
       auto_reconnect: $("#optReconnect").checked,
       auto_login: $("#optLogin").checked,
       auto_respawn: $("#optRespawn").checked,
+      teleport: {
+        main_account: $("#tpMain").value.trim(),
+        home_limit: Number($("#tpLimit").value) || 20,
+        auto_offline: $("#tpAutoOffline").checked,
+      },
       current_line: state.currentLine,
       lines: {
         "1": state.lines[0] || "",
@@ -961,6 +970,9 @@ function bind() {
 
   $("#addr").addEventListener("input", saveSettings);
   $("#gap").addEventListener("change", saveSettings);
+  $("#tpMain").addEventListener("input", saveSettings);
+  $("#tpLimit").addEventListener("change", saveSettings);
+  $("#tpAutoOffline").addEventListener("change", saveSettings);
   for (const id of ["optReconnect", "optLogin", "optRespawn"]) {
     $("#" + id).addEventListener("change", saveSettings);
   }

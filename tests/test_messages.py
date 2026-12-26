@@ -14,6 +14,8 @@ from mcbot import chat_command, keycmd, messages, teleport
 # 所有占位符的示例值，用来验证每条文案都能正常 format
 SAMPLE = {
     "name": "家",
+    "account": "LuoBot_Zako",
+    "next": "LuoBot_Zako",
     "reason": "无效的家名称",
     "command": "list",
     "error": "未连接",
