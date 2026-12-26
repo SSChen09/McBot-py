@@ -168,7 +168,10 @@ def make_app_icon(size: int = 64) -> QIcon:
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setBrush(QColor("#3f6685"))
+    grad = QLinearGradient(0, 0, size, size)
+    grad.setColorAt(0.0, QColor("#5b8def"))
+    grad.setColorAt(1.0, QColor("#8b5cf6"))
+    painter.setBrush(grad)
     painter.setPen(Qt.PenStyle.NoPen)
     radius = size * 0.16
     painter.drawRoundedRect(0, 0, size, size, radius, radius)
@@ -283,7 +286,7 @@ class PingChart(QWidget):
         area.lineTo(coords[-1].x(), top + plot_h)
         area.closeSubpath()
         fill = QColor(C_CYAN)
-        fill.setAlpha(36)
+        fill.setAlpha(48)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(fill)
         painter.drawPath(area)
@@ -291,12 +294,16 @@ class PingChart(QWidget):
         line = QPainterPath(coords[0])
         for pt in coords[1:]:
             line.lineTo(pt)
-        painter.setPen(QPen(QColor(C_CYAN), 2))
+        painter.setPen(QPen(QColor(C_CYAN), 2.2))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(line)
         painter.setPen(Qt.PenStyle.NoPen)
+        halo = QColor(C_CYAN)
+        halo.setAlpha(60)
+        painter.setBrush(halo)
+        painter.drawEllipse(coords[-1], 7, 7)
         painter.setBrush(QColor(C_CYAN))
-        painter.drawEllipse(coords[-1], 3, 3)
+        painter.drawEllipse(coords[-1], 3.5, 3.5)
 
         painter.setPen(QColor(C_MUTED))
         font = QFont(self.font())
@@ -579,13 +586,13 @@ class MainWindow(QWidget):
         self._nav_group.setExclusive(True)
         self.nav_buttons: Dict[str, QPushButton] = {}
         entries = [
-            ("dashboard", "总览", "运行概览与实时动态"),
-            ("accounts", "账号", "账号列表与运行参数"),
-            ("console", "控制台", "完整日志与聊天监控"),
-            ("auto", "自动回复", "私聊回复与主人名单"),
-            ("messages", "文案", "游戏内回复文案管理"),
-            ("update", "更新", "检查、下载与热重载"),
-            ("settings", "设置", "Web 入口与保存配置"),
+            ("dashboard", "◈  总览", "运行概览与实时动态"),
+            ("accounts", "◉  账号", "账号列表与运行参数"),
+            ("console", "▤  控制台", "完整日志与聊天监控"),
+            ("auto", "⚡  自动回复", "私聊回复与主人名单"),
+            ("messages", "✎  文案", "游戏内回复文案管理"),
+            ("update", "↻  更新", "检查、下载与热重载"),
+            ("settings", "⚙  设置", "Web 入口与保存配置"),
         ]
         for key, text, tip in entries:
             btn = QPushButton(text)
@@ -791,8 +798,11 @@ class MainWindow(QWidget):
         self.stat_ping = self._build_stat_card("延迟", "--", "线路 RTT")
         self.stat_tps = self._build_stat_card("服务器 TPS", "--", "世界时间估算")
         self.stat_mspt = self._build_stat_card("服务器 MSPT", "--", "按 TPS 估算")
-        for card in (self.stat_online, self.stat_total, self.stat_checked,
-                     self.stat_ping, self.stat_tps, self.stat_mspt):
+        accents = ("blue", "violet", "amber", "green", "cyan", "rose")
+        for card, accent in zip(
+                (self.stat_online, self.stat_total, self.stat_checked,
+                 self.stat_ping, self.stat_tps, self.stat_mspt), accents):
+            card.setProperty("accent", accent)
             stats.addWidget(card)
         lay.addLayout(stats)
 
