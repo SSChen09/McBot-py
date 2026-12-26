@@ -171,7 +171,20 @@
             <span class="spacer"></span>
             <button class="btn ghost sm" id="btnPingRefresh" type="button" title="立即刷新玩家延迟">刷新</button>
           </div>
-          <div class="ping-list" id="pingList">暂无在线玩家延迟数据</div>
+          <div class="ping-body">
+            <div class="ping-table-wrap">
+              <table class="ping-table">
+                <thead><tr><th>玩家</th><th class="num">延迟</th></tr></thead>
+                <tbody id="pingList"></tbody>
+              </table>
+              <div class="ping-empty" id="pingEmpty">暂无在线玩家延迟数据</div>
+            </div>
+            <div class="ping-chart-wrap">
+              <div class="hint">全服平均延迟趋势（最近 60 次采样）</div>
+              <svg class="ping-chart" id="pingChart" viewBox="0 0 600 120"
+                   preserveAspectRatio="none" role="img" aria-label="全服平均延迟图表"></svg>
+            </div>
+          </div>
         </div>
       </section>
 

@@ -85,6 +85,7 @@ const state = {
   pollBusy: false,
   forcePing: false,
   pingUpdatedAt: 0,
+  pingHistory: [],
   replyDirty: false,
   lastTargetKey: "",
   keyDeadline: 0,
@@ -346,6 +347,50 @@ function updateStats(stats) {
   $("#footerAddr").textContent = addr || "—";
 }
 
+function renderPingChart() {
+  const svg = $("#pingChart");
+  if (!svg) return;
+  const rect = svg.getBoundingClientRect();
+  const W = Math.max(240, Math.round(rect.width) || 600);
+  const H = Math.max(80, Math.round(rect.height) || 110);
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const pts = state.pingHistory || [];
+  const padX = 10, padTop = 18, padBottom = 8;
+  if (!pts.length) {
+    svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#6e7681" font-size="12">暂无平均延迟数据</text>`;
+    return;
+  }
+  const values = pts.map((p) => p.avg);
+  const peak = Math.max(...values);
+  const scale = Math.max(peak * 1.15, 10);
+  const plotH = H - padTop - padBottom;
+  const n = values.length;
+  const coords = values.map((v, i) => {
+    const x = n > 1 ? padX + ((W - padX * 2) * i) / (n - 1) : W / 2;
+    const y = padTop + plotH * (1 - v / scale);
+    return [x, y];
+  });
+  const points = coords
+    .map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`)
+    .join(" ");
+  const last = coords[coords.length - 1];
+  const area = `${padX},${H - padBottom} ${points} ${last[0].toFixed(1)},${H - padBottom}`;
+  const grid = [0, 1, 2, 3]
+    .map((i) => {
+      const y = padTop + (plotH * i) / 3;
+      return `<line x1="${padX}" y1="${y.toFixed(1)}" x2="${W - padX}" y2="${y.toFixed(1)}" stroke="rgba(160,184,208,0.12)" stroke-width="1"/>`;
+    })
+    .join("");
+  svg.innerHTML = `
+    ${grid}
+    <polygon points="${area}" fill="rgba(111,147,181,0.16)"/>
+    <polyline points="${points}" fill="none" stroke="#6f93b5" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="3" fill="#6f93b5"/>
+    <text x="${padX + 2}" y="13" fill="#6e7681" font-size="11">最高 ${peak.toFixed(0)}ms</text>
+    <text x="${W - padX - 2}" y="13" text-anchor="end" fill="#6e7681" font-size="11">最新 ${values[values.length - 1].toFixed(1)}ms</text>
+  `;
+}
+
 function updatePlayerPings(summary) {
   const box = $("#pingList");
   if (!box) return;
@@ -360,20 +405,31 @@ function updatePlayerPings(summary) {
     ? `最高 ${top.name} ${top.ping} ms · 最低 ${low.name} ${low.ping} ms · 平均 ${Number(s.avg).toFixed(1)} ms`
     : "最高 -- · 最低 -- · 平均 --";
   setLiveText("#pingSummary", summaryText);
+
+  if (s.avg != null && Number.isFinite(Number(s.avg))) {
+    state.pingHistory.push({ t: now, avg: Number(s.avg) });
+    if (state.pingHistory.length > 60) {
+      state.pingHistory.splice(0, state.pingHistory.length - 60);
+    }
+  }
+  renderPingChart();
+
   const players = Array.isArray(s.players) ? s.players : [];
   const key = players.map((p) => `${p.name}:${p.ping}`).join("|");
   if (box.dataset.key === key) return;
   box.dataset.key = key;
   box.innerHTML = "";
-  if (!players.length) {
-    box.textContent = "暂无在线玩家延迟数据";
-    return;
-  }
+  const empty = $("#pingEmpty");
+  if (empty) empty.hidden = players.length > 0;
   for (const p of players) {
-    const item = document.createElement("span");
-    item.className = "ping-item";
-    item.textContent = `${p.name} ${p.ping != null ? `${p.ping} ms` : "未知"}`;
-    box.appendChild(item);
+    const tr = document.createElement("tr");
+    const name = document.createElement("td");
+    name.textContent = p.name;
+    const ping = document.createElement("td");
+    ping.className = "num";
+    ping.textContent = p.ping != null ? `${p.ping} ms` : "未知";
+    tr.append(name, ping);
+    box.appendChild(tr);
   }
 }
 
@@ -859,6 +915,7 @@ function bind() {
     state.forcePing = true;
     await poll();
   });
+  window.addEventListener("resize", renderPingChart);
 
   $("#btnRenew").addEventListener("click", renewKey);
   $("#btnSavePermKey").addEventListener("click", savePermanentKey);

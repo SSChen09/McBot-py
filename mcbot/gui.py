@@ -23,19 +23,22 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 import psutil
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
     QIcon,
     QLinearGradient,
     QPainter,
+    QPainterPath,
     QPalette,
+    QPen,
     QPixmap,
     QTextCharFormat,
     QTextCursor,
 )
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QButtonGroup,
     QCheckBox,
@@ -228,6 +231,84 @@ class Bridge(QObject):
     chat = Signal(str, str)      # (账号, 聊天原文) → 传送点流程读取服务器回执
 
 
+class PingChart(QWidget):
+    """全服平均延迟折线图（自绘，不依赖 QtCharts）。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._points: List[tuple] = []
+        self.setMinimumHeight(110)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding,
+                           QSizePolicy.Policy.Preferred)
+
+    def set_points(self, points) -> None:
+        self._points = list(points)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802（Qt 命名约定）
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = self.width(), self.height()
+        left, right, top, bottom = 10, 10, 18, 10
+        plot_w = max(1, w - left - right)
+        plot_h = max(1, h - top - bottom)
+
+        painter.setPen(QPen(QColor(C_PANEL2), 1))
+        for i in range(4):
+            y = top + plot_h * i / 3
+            painter.drawLine(left, int(y), w - right, int(y))
+
+        if not self._points:
+            painter.setPen(QColor(C_MUTED))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
+                             "暂无平均延迟数据")
+            painter.end()
+            return
+
+        values = [float(p[1]) for p in self._points]
+        peak = max(values)
+        scale = max(peak * 1.15, 10.0)
+        n = len(values)
+        coords = []
+        for i, value in enumerate(values):
+            x = left + (plot_w * i / (n - 1) if n > 1 else plot_w / 2)
+            y = top + plot_h * (1.0 - value / scale)
+            coords.append(QPointF(x, y))
+
+        area = QPainterPath()
+        area.moveTo(coords[0].x(), top + plot_h)
+        for pt in coords:
+            area.lineTo(pt)
+        area.lineTo(coords[-1].x(), top + plot_h)
+        area.closeSubpath()
+        fill = QColor(C_CYAN)
+        fill.setAlpha(36)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fill)
+        painter.drawPath(area)
+
+        line = QPainterPath(coords[0])
+        for pt in coords[1:]:
+            line.lineTo(pt)
+        painter.setPen(QPen(QColor(C_CYAN), 2))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(line)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(C_CYAN))
+        painter.drawEllipse(coords[-1], 3, 3)
+
+        painter.setPen(QColor(C_MUTED))
+        font = QFont(self.font())
+        font.setPointSize(8)
+        painter.setFont(font)
+        painter.drawText(left, 13, f"最高 {peak:.0f}ms")
+        painter.drawText(
+            w - right - 100, 0, 100, 16,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            f"最新 {values[-1]:.1f}ms")
+        painter.end()
+
+
 STATUS_TEXT = {
     "离线": "离线",
     "连接中": "正在连接…",
@@ -365,6 +446,7 @@ class MainWindow(QWidget):
         self._latency_err = ""                    # 最近一次测速失败原因
         self._status_tick = 0
         self._ping_updated_at = 0.0               # 玩家延迟卡片上次刷新时间
+        self._ping_history: List[tuple] = []      # (monotonic 时间, 全服平均延迟)
         self._net_prev: Optional[tuple] = None    # (monotonic 时间, rx, tx)
         self._net_down = 0.0                      # 下行 B/s
         self._net_up = 0.0                        # 上行 B/s
@@ -741,12 +823,37 @@ class MainWindow(QWidget):
         self.ping_summary.setWordWrap(True)
         lay.addWidget(self.ping_summary)
 
-        self.ping_list = QLabel("暂无在线玩家延迟数据")
-        self.ping_list.setObjectName("cardHint")
-        self.ping_list.setWordWrap(True)
-        self.ping_list.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse)
-        lay.addWidget(self.ping_list)
+        body = QHBoxLayout()
+        body.setSpacing(12)
+
+        self.ping_table = QTableWidget(0, 2)
+        self.ping_table.setObjectName("pingTable")
+        self.ping_table.setHorizontalHeaderLabels(["玩家", "延迟"])
+        self.ping_table.verticalHeader().setVisible(False)
+        self.ping_table.verticalHeader().setDefaultSectionSize(26)
+        self.ping_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.ping_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows)
+        self.ping_table.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection)
+        self.ping_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.ping_table.setShowGrid(False)
+        self.ping_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.Stretch)
+        self.ping_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.ResizeToContents)
+        self.ping_table.setMinimumHeight(112)
+        self.ping_table.setMaximumHeight(180)
+        body.addWidget(self.ping_table, 2)
+
+        chart_box = QVBoxLayout()
+        chart_box.setSpacing(4)
+        chart_box.addWidget(self._card_hint("全服平均延迟趋势（最近 60 次采样）"))
+        self.ping_chart = PingChart()
+        chart_box.addWidget(self.ping_chart, 1)
+        body.addLayout(chart_box, 3)
+        lay.addLayout(body)
         return card
 
     def _build_stat_card(self, label: str, value: str, foot: str) -> QFrame:
@@ -2343,13 +2450,34 @@ class MainWindow(QWidget):
                 f"平均 {avg:.1f}ms")
         else:
             self.ping_summary.setText("最高 -- · 最低 -- · 平均 --")
-        if summary["players"]:
-            self.ping_list.setText("  ·  ".join(
-                f"{p['name']} {p['ping']}ms" if p["ping"] is not None
-                else f"{p['name']} 未知"
-                for p in summary["players"]))
+
+        if avg is not None:
+            self._ping_history.append((now, float(avg)))
+            if len(self._ping_history) > 60:
+                del self._ping_history[:-60]
+        self.ping_chart.set_points(self._ping_history)
+
+        players = summary["players"]
+        self.ping_table.clearSpans()
+        if players:
+            self.ping_table.setRowCount(len(players))
+            for row, p in enumerate(players):
+                name_item = QTableWidgetItem(p["name"])
+                ping_text = (f"{p['ping']}ms"
+                             if p["ping"] is not None else "未知")
+                ping_item = QTableWidgetItem(ping_text)
+                ping_item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignRight |
+                    Qt.AlignmentFlag.AlignVCenter)
+                self.ping_table.setItem(row, 0, name_item)
+                self.ping_table.setItem(row, 1, ping_item)
         else:
-            self.ping_list.setText("暂无在线玩家延迟数据")
+            self.ping_table.setRowCount(1)
+            empty = QTableWidgetItem("暂无在线玩家延迟数据")
+            empty.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setForeground(QColor(C_MUTED))
+            self.ping_table.setItem(0, 0, empty)
+            self.ping_table.setSpan(0, 0, 1, 2)
 
     def refresh_status(self) -> None:
         self._refresh_counters()

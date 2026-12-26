@@ -416,22 +416,69 @@ button { cursor: pointer; }
 .card.ping-card {
   margin-top: 12px;
 }
-.ping-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 8px;
+.ping-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 14px;
+  align-items: stretch;
+}
+.ping-table-wrap {
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: rgba(160, 184, 208, 0.03);
+}
+.ping-table {
+  width: 100%;
+  border-collapse: collapse;
   font-size: 11px;
   color: #c9d6e6;
 }
-.ping-item {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: rgba(160, 184, 208, 0.05);
+.ping-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 5px 8px;
+  text-align: left;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--panel-solid);
+  border-bottom: 1px solid var(--line);
+}
+.ping-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid rgba(160, 184, 208, 0.08);
+}
+.ping-table tr:last-child td { border-bottom: none; }
+.ping-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.ping-empty {
+  padding: 18px 8px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--dim);
+}
+.ping-empty[hidden] { display: none; }
+.ping-chart-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ping-chart {
+  width: 100%;
+  height: 132px;
+  display: block;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: rgba(160, 184, 208, 0.03);
+}
+@media (max-width: 760px) {
+  .ping-body { grid-template-columns: 1fr; }
 }
 
 /* ---------------------------------------------------- 卡片 */
