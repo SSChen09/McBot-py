@@ -364,6 +364,7 @@ class MainWindow(QWidget):
         self._latency_busy = False
         self._latency_err = ""                    # 最近一次测速失败原因
         self._status_tick = 0
+        self._ping_updated_at = 0.0               # 玩家延迟卡片上次刷新时间
         self._net_prev: Optional[tuple] = None    # (monotonic 时间, rx, tx)
         self._net_down = 0.0                      # 下行 B/s
         self._net_up = 0.0                        # 上行 B/s
@@ -713,7 +714,40 @@ class MainWindow(QWidget):
         lower.addWidget(self._build_line_card(), 3)
         lower.addWidget(self._build_activity_card(), 4)
         lay.addLayout(lower, 1)
+        lay.addWidget(self._build_ping_card())
         return page
+
+    def _build_ping_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("panel")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+
+        head = QHBoxLayout()
+        head.addWidget(self._card_title("玩家延迟"))
+        head.addWidget(self._card_hint("服务器玩家列表 · 服务器测得"))
+        head.addStretch(1)
+        btn_refresh = QPushButton("刷新")
+        btn_refresh.setObjectName("ghost")
+        btn_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_refresh.setToolTip("立即刷新玩家延迟")
+        btn_refresh.clicked.connect(self._manual_refresh_ping)
+        head.addWidget(btn_refresh)
+        lay.addLayout(head)
+
+        self.ping_summary = QLabel("最高 -- · 最低 -- · 平均 --")
+        self.ping_summary.setObjectName("cardHint")
+        self.ping_summary.setWordWrap(True)
+        lay.addWidget(self.ping_summary)
+
+        self.ping_list = QLabel("暂无在线玩家延迟数据")
+        self.ping_list.setObjectName("cardHint")
+        self.ping_list.setWordWrap(True)
+        self.ping_list.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse)
+        lay.addWidget(self.ping_list)
+        return card
 
     def _build_stat_card(self, label: str, value: str, foot: str) -> QFrame:
         card = QFrame()
@@ -1626,7 +1660,8 @@ class MainWindow(QWidget):
                     reply=lambda text, log_text="": self._reply_key(
                         client, name, sender, text, log_text),
                     log=lambda text: self.log("system", f"[{name}] {text}"),
-                    status_provider=lambda: serverstats.format_info(client)):
+                    status_provider=lambda: serverstats.format_info(client),
+                    ping_provider=lambda: client.get_player_pings()):
                 return
             if self.teleport.handle(
                     name, sender, content, self.auto_reply.masters,
@@ -2271,6 +2306,7 @@ class MainWindow(QWidget):
             addr = self.input_addr.text().strip()
             self.stat_ping.setToolTip(addr or "尚未设置服务器地址")
             self.hero_online.setText(str(online))
+            self._refresh_ping_card(client)
         addr = self.input_addr.text().strip() or "未设置服务器"
         self.status_left.setText(f"McBot 离线模式 · {addr}")
         # 顶部状态胶囊：有账号在线时点亮
@@ -2283,9 +2319,46 @@ class MainWindow(QWidget):
             w.style().polish(w)
         self.empty_state.setVisible(total == 0)
 
+    def _refresh_ping_card(self, client: Optional[McBotClient],
+                           force: bool = False) -> None:
+        """刷新总览页的玩家延迟卡片：全部玩家 + 最高 / 最低 / 平均。
+
+        自动刷新间隔 3 秒，force=True 时立即刷新（手动点刷新按钮）。
+        """
+        if not hasattr(self, "ping_summary"):
+            return
+        now = time.monotonic()
+        if not force and now - self._ping_updated_at < 3.0:
+            return
+        self._ping_updated_at = now
+        players = client.get_player_pings() if client is not None else []
+        summary = serverstats.summarize_player_pings(players)
+        top = summary.get("max")
+        low = summary.get("min")
+        avg = summary.get("avg")
+        if top is not None and low is not None and avg is not None:
+            self.ping_summary.setText(
+                f"最高 {top['name']} {top['ping']}ms · "
+                f"最低 {low['name']} {low['ping']}ms · "
+                f"平均 {avg:.1f}ms")
+        else:
+            self.ping_summary.setText("最高 -- · 最低 -- · 平均 --")
+        if summary["players"]:
+            self.ping_list.setText("  ·  ".join(
+                f"{p['name']} {p['ping']}ms" if p["ping"] is not None
+                else f"{p['name']} 未知"
+                for p in summary["players"]))
+        else:
+            self.ping_list.setText("暂无在线玩家延迟数据")
+
     def refresh_status(self) -> None:
         self._refresh_counters()
+        self._refresh_ping_card(self._status_client(), force=True)
         self.log("system", "[系统] 状态已刷新")
+
+    def _manual_refresh_ping(self) -> None:
+        """玩家延迟卡片的刷新按钮：跳过 3 秒间隔立即刷新。"""
+        self._refresh_ping_card(self._status_client(), force=True)
 
     # ---- Web 登录密钥 ----
     def show_web_key(self) -> None:

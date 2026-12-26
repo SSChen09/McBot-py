@@ -230,6 +230,37 @@ class TeleportServiceTest(unittest.TestCase):
         self.assertTrue(self.wait_until(
             lambda: "home home" in recorder.commands))
 
+    def test_goto_missing_home_detected_from_server_home_list(self) -> None:
+        # 实际服务器在 /home <不存在的名称> 时返回家列表，而不是“不存在”字样。
+        recorder = Recorder()
+        service = self.make_service(timeout_home=5.0)
+        service.handle(
+            "Bot", "Steve", "goto jkl", ["Steve"],
+            recorder.send, recorder.reply, recorder.log)
+        service.on_chat("Bot", "家：home, du, dongbu, lao")
+        self.assertTrue(any("服务器上没有名为" in text for text in recorder.replies))
+        self.assertTrue(self.wait_until(
+            lambda: "home home" in recorder.commands))
+
+    def test_goto_existing_home_list_does_not_report_missing(self) -> None:
+        recorder = Recorder()
+        service = self.make_service(timeout_home=5.0)
+        service.handle(
+            "Bot", "Steve", "goto du", ["Steve"],
+            recorder.send, recorder.reply, recorder.log)
+        service.on_chat("Bot", "家：home, du, dongbu, lao")
+        service.on_chat("Bot", "传送到du。")
+        self.assertFalse(any("服务器上没有名为" in text for text in recorder.replies))
+
+    def test_goto_teleport_success_line_is_not_home_list(self) -> None:
+        recorder = Recorder()
+        service = self.make_service(timeout_home=5.0)
+        service.handle(
+            "Bot", "Steve", "goto 家", ["Steve"],
+            recorder.send, recorder.reply, recorder.log)
+        service.on_chat("Bot", "传送到home。")
+        self.assertFalse(any("服务器上没有名为" in text for text in recorder.replies))
+
     def test_cancel_stops_pending_job(self) -> None:
         recorder = Recorder()
         service = self.make_service(timeout_tpa=5.0)
@@ -506,6 +537,17 @@ class TeleportServiceTest(unittest.TestCase):
             "Bot", "Steve", "guard 不存在", ["Steve"],
             recorder.send, recorder.reply, recorder.log))
         service.on_chat("Bot", "错误：家「不存在」不存在！")
+        self.assertTrue(any("服务器上没有名为" in text for text in recorder.replies))
+        time.sleep(0.1)
+        self.assertNotIn("home home", recorder.commands)
+
+    def test_guard_missing_home_detected_from_server_home_list(self) -> None:
+        recorder = Recorder()
+        service = self.make_service(timeout_home=5.0)
+        self.assertTrue(service.handle(
+            "Bot", "Steve", "guard jkl", ["Steve"],
+            recorder.send, recorder.reply, recorder.log))
+        service.on_chat("Bot", "家：home, du, dongbu, lao")
         self.assertTrue(any("服务器上没有名为" in text for text in recorder.replies))
         time.sleep(0.1)
         self.assertNotIn("home home", recorder.commands)

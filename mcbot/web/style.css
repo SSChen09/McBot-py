@@ -413,6 +413,27 @@ button { cursor: pointer; }
   gap: 12px;
 }
 
+.card.ping-card {
+  margin-top: 12px;
+}
+.ping-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  font-size: 11px;
+  color: #c9d6e6;
+}
+.ping-item {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: rgba(160, 184, 208, 0.05);
+  white-space: nowrap;
+}
+
 /* ---------------------------------------------------- 卡片 */
 .card {
   background:

@@ -20,6 +20,10 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(keycmd.parse_command(" /HELP "), ("help", ""))
         self.assertEqual(keycmd.parse_command("info"), ("info", ""))
         self.assertEqual(keycmd.parse_command(" /INFO "), ("info", ""))
+        self.assertEqual(keycmd.parse_command("ping"), ("ping", ""))
+        self.assertEqual(keycmd.parse_command(" PING Steve "), ("ping", "Steve"))
+        self.assertEqual(keycmd.parse_command("/ping  Steve  extra"),
+                         ("ping", "Steve"))
 
     def test_unknown_commands(self):
         self.assertIsNone(keycmd.parse_command("hello"))
@@ -116,7 +120,7 @@ class HandlerTests(unittest.TestCase):
         joined = self.replies[0]
         for command in ("get", "xy", "creat", "listkey", "sethome", "goto",
                         "delhome", "listhome", "guard", "unguard",
-                        "command", "info", "help"):
+                        "command", "info", "ping", "help"):
             self.assertIn(command, joined)
         self.assertNotIn("{", joined)
         self.assertNotIn("\n", joined)
@@ -135,6 +139,60 @@ class HandlerTests(unittest.TestCase):
         self.assertTrue(handled)
         self.assertEqual(self.replies,
                          [messages.text("keycmd.info_unavailable")])
+
+    def test_ping_lists_all_players(self):
+        players = [
+            {"name": "Alice", "ping": 12},
+            {"name": "Bob", "ping": 98},
+            {"name": "Carol", "ping": None},
+        ]
+        handled = self.make_handler().handle(
+            "Owner", "ping", ["Owner"], self.reply,
+            ping_provider=lambda: players)
+        self.assertTrue(handled)
+        self.assertEqual(len(self.replies), 1)
+        text = self.replies[0]
+        self.assertIn("3 人", text)
+        self.assertIn("Alice 12ms", text)
+        self.assertIn("Bob 98ms", text)
+        self.assertIn("Carol 未知", text)
+
+    def test_ping_single_player(self):
+        players = [{"name": "Alice", "ping": 12}]
+        handler = self.make_handler()
+        handled = handler.handle(
+            "Owner", "ping alice", ["Owner"], self.reply,
+            ping_provider=lambda: players)
+        self.assertTrue(handled)
+        self.assertIn("Alice", self.replies[0])
+        self.assertIn("12ms", self.replies[0])
+        self.replies.clear()
+        handled = handler.handle(
+            "Owner", "ping Nobody", ["Owner"], self.reply,
+            ping_provider=lambda: players)
+        self.assertTrue(handled)
+        self.assertEqual(
+            self.replies,
+            [messages.text("keycmd.ping_player_missing", name="Nobody")])
+
+    def test_ping_empty_and_unavailable(self):
+        handler = self.make_handler()
+        handler.handle("Owner", "ping", ["Owner"], self.reply,
+                       ping_provider=lambda: [])
+        self.assertEqual(self.replies, [messages.text("keycmd.ping_empty")])
+        self.replies.clear()
+        handler.handle("Owner", "ping", ["Owner"], self.reply)
+        self.assertEqual(self.replies,
+                         [messages.text("keycmd.ping_unavailable")])
+        self.replies.clear()
+
+        def boom():
+            raise RuntimeError("账号不在线")
+
+        handler.handle("Owner", "ping", ["Owner"], self.reply,
+                       ping_provider=boom)
+        self.assertEqual(self.replies,
+                         [messages.text("keycmd.ping_unavailable")])
 
     def test_help_requires_master(self):
         handled = self.make_handler().handle(

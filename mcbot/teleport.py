@@ -210,9 +210,57 @@ def _looks_home_set_failed(text: str, account: str) -> bool:
 def _looks_home_missing(text: str) -> bool:
     """服务器提示“家不存在”，说明该名称在服务器上不存在。"""
     low = text.lower()
-    has_missing = ("不存在" in text or "does not exist" in low
-                   or "doesn't exist" in low or "dont exist" in low)
-    return has_missing and ("家" in text or "home" in low)
+    has_missing = ("不存在" in text or "找不到" in text or "未找到" in text
+                   or "没有名为" in text or "没有叫" in text
+                   or "does not exist" in low or "doesn't exist" in low
+                   or "dont exist" in low or "unknown home" in low)
+    return has_missing and ("家" in text or "home" in low or "传送点" in text)
+
+
+# 服务器“传送成功”的提示，不能被当成家列表/家不存在。
+_TELEPORT_OK_MARKERS = (
+    "传送到", "传送至", "正在传送", "已传送", "已将你传送", "传送成功",
+)
+
+
+def _looks_like_home_list(text: str, account: str) -> bool:
+    """判断一行是否是服务器返回的家列表（如“家：home, du, dongbu”）。
+
+    有些服务器 /home <不存在的名称> 不直接说“不存在”，而是把家列表发出来；
+    此时列表里没有目标名称，同样可以判定该传送点不存在。
+    """
+    if _is_self_echo(text, account):
+        return False
+    if "悄悄对" in text or "悄悄话" in text:
+        return False
+    stripped = text.strip()
+    if not stripped:
+        return False
+    low = stripped.lower()
+    if not ("家" in stripped or "home" in low or "传送点" in stripped):
+        return False
+    if any(marker in stripped for marker in
+           ("接受", "拒绝", "请求", "tpahere", "/tpa")):
+        return False
+    if any(marker in stripped for marker in _TELEPORT_OK_MARKERS):
+        return False
+    if _LIST_LABEL_RE.match(stripped) or _LIST_MARK_RE.match(stripped):
+        return True
+    parts = [part for part in _LIST_SPLIT_RE.split(stripped) if part.strip()]
+    return len(parts) >= 2
+
+
+def _is_home_missing_reply(text: str, account: str, target: str) -> bool:
+    """服务器回执是否表明 target 这个家不存在。"""
+    if _looks_home_missing(text):
+        return True
+    if not _looks_like_home_list(text, account):
+        return False
+    names = parse_home_names([text])
+    if not names:
+        return False
+    wanted = (target or "").strip().casefold()
+    return all(name.casefold() != wanted for name in names)
 
 
 def _fmt_coord(value: float) -> str:
@@ -793,7 +841,7 @@ class TeleportService:
                     self._confirm_saved(account, job)
                 return
             if job.kind == GUARD and job.stage == "wait_guard":
-                if _looks_home_missing(text):
+                if _is_home_missing_reply(text, account, job.name):
                     self._drop(account, job)
                     job.log(f"❌ 服务器上不存在传送点「{job.name}」")
                     job.reply(messages.text(
@@ -803,7 +851,7 @@ class TeleportService:
             if job.kind != GOTO:
                 return
             if job.stage == "wait_home":
-                if _looks_home_missing(text):
+                if _is_home_missing_reply(text, account, job.name):
                     self._drop(account, job)
                     job.log(f"❌ 服务器上不存在传送点「{job.name}」")
                     job.reply(messages.text(

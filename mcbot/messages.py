@@ -162,13 +162,20 @@ TEXTS: Dict[str, str] = {
         "定点守护：guard <名称> 或 guard <x> <y> <z> <名称>，unguard 取消。"
     ),
     "keycmd.help_other": (
-        "其他命令：info（运行状态）、command <指令>（执行服务器指令）、help（显示本帮助）。"
+        "其他命令：info（运行状态）、ping [玩家]（查看在线玩家延迟）、"
+        "command <指令>（执行服务器指令）、help（显示本帮助）。"
     ),
     "keycmd.info": (
         "状态 延迟 {latency} · TPS {tps} · MSPT≈{mspt}ms · 生命 {health}/20 · 饥饿 {food}/20 · "
         "CPU {cpu}% · 内存 {mem_used}/{mem_total}GB"
     ),
     "keycmd.info_unavailable": "呜…现在取不到运行状态，等机器人连上服务器再试试喵。",
+    "keycmd.ping_list": "喵～在线玩家延迟（{count} 人）：{items}。",
+    "keycmd.ping_item": "{name} {ping}",
+    "keycmd.ping_player": "喵～{name} 的延迟是 {ping}。",
+    "keycmd.ping_player_missing": "喵？列表里没有叫「{name}」的玩家喵。",
+    "keycmd.ping_empty": "喵…还没收到服务器的玩家列表，等一会儿再试试喵。",
+    "keycmd.ping_unavailable": "呜…现在取不到玩家延迟，等机器人连上服务器再试试喵。",
 
     # ---- 私聊 command 指令 ----
     "command.usage": "喵？用法是这样的：command <指令>，比如私聊 command list 试试～",
@@ -308,4 +315,3 @@ def keys():
 
 
 reload()
-

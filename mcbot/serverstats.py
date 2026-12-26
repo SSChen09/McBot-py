@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 try:
     import psutil
@@ -98,6 +98,40 @@ _SYSTEM = SystemStats()
 
 def system_snapshot() -> Dict[str, Any]:
     return _SYSTEM.snapshot()
+
+
+def summarize_player_pings(players: Optional[Iterable[Dict[str, Any]]]) -> Dict[str, Any]:
+    """汇总玩家延迟快照：玩家列表、最高 / 最低 / 平均值。
+
+    未知延迟（None 或非数字）不参与最高 / 最低 / 平均值计算。
+    """
+    items: List[Dict[str, Any]] = []
+    for raw in players or []:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name", "") or "")
+        if not name:
+            continue
+        ping = raw.get("ping")
+        try:
+            ping = int(ping) if ping is not None else None
+        except (TypeError, ValueError):
+            ping = None
+        items.append({"name": name, "ping": ping})
+    known = [p for p in items if p["ping"] is not None]
+    highest = max(known, key=lambda p: p["ping"]) if known else None
+    lowest = min(known, key=lambda p: p["ping"]) if known else None
+    avg = round(sum(p["ping"] for p in known) / len(known), 1) if known else None
+    return {
+        "players": items,
+        "count": len(items),
+        "known": len(known),
+        "max": ({"name": highest["name"], "ping": highest["ping"]}
+                if highest is not None else None),
+        "min": ({"name": lowest["name"], "ping": lowest["ping"]}
+                if lowest is not None else None),
+        "avg": avg,
+    }
 
 
 def format_info(client: Any) -> str:

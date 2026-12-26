@@ -240,6 +240,8 @@ class BotManager:
         perf = (first_client.server_stats.snapshot()
                 if first_client is not None
                 else {"tps": None, "mspt": None})
+        player_pings = serverstats.summarize_player_pings(
+            first_client.get_player_pings() if first_client is not None else [])
         return {
             "ok": True,
             "stats": {
@@ -247,6 +249,7 @@ class BotManager:
                 "addr": cfg["addr"], "seq": self._seq,
                 "latency": first_client.latency_ms if first_client else None,
                 "tps": perf.get("tps"), "mspt": perf.get("mspt"),
+                "player_pings": player_pings,
             },
             "accounts": accounts,
             "config": cfg,
@@ -587,7 +590,7 @@ class BotManager:
             self._log("system", f"[{name}] 私聊回复失败：{exc}", name)
 
     def _handle_key_command(self, name: str, sender: str, content: str) -> bool:
-        """处理 get / xy / creat / listkey / help / info 命令。返回是否已消费该消息。"""
+        """处理 get / xy / creat / listkey / help / info / ping 命令。返回是否已消费该消息。"""
         def status_text() -> str:
             with self._lock:
                 acc = self._by_name.get(name)
@@ -595,6 +598,14 @@ class BotManager:
             if client is None or not client.running:
                 raise RuntimeError("账号不在线")
             return serverstats.format_info(client)
+
+        def ping_list() -> List[Dict[str, Any]]:
+            with self._lock:
+                acc = self._by_name.get(name)
+                client = acc.client if acc else None
+            if client is None or not client.running:
+                raise RuntimeError("账号不在线")
+            return client.get_player_pings()
 
         return self.key_commands.handle(
             sender,
@@ -604,6 +615,7 @@ class BotManager:
                 name, sender, text, log_text),
             log=lambda text: self._log("system", f"[{name}] {text}", name),
             status_provider=status_text,
+            ping_provider=ping_list,
         )
 
     def _send_command_to(self, name: str, command: str) -> None:

@@ -17,7 +17,7 @@ import struct
 import threading
 import time
 import uuid as uuid_mod
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .chat import render_component
 from .datatypes import (
@@ -215,6 +215,10 @@ class McBotClient:
         # 服务器性能估算（UpdateTime 包）与连接 status ping 延迟
         self.server_stats = ServerStats()
         self.latency_ms: Optional[int] = None
+
+        # 玩家列表（Player Info Update 维护：名字 / 服务器测得的延迟）
+        self._players_lock = threading.Lock()
+        self._players: Dict[uuid_mod.UUID, Dict[str, Any]] = {}
 
         # 死亡自动复活（MCC AutoRespawn）：health<=0 时延迟 1 秒发 ClientStatus(0)
         self._respawn_pending = False
@@ -466,6 +470,10 @@ class McBotClient:
             self._handle_disguised_chat(buf)
         elif packet_id == v.in_id("play", "player_chat"):
             self._handle_player_chat(buf)
+        elif packet_id == v.in_id("play", "player_info"):
+            self._handle_player_info(buf)
+        elif packet_id == v.in_id("play", "player_info_remove"):
+            self._handle_player_info_remove(buf)
         elif packet_id == v.in_id("play", "update_time"):
             # world_age（long）：用于估算服务器 TPS
             self.server_stats.update_time(buf.read_long())
@@ -487,6 +495,74 @@ class McBotClient:
             self.saturation = buf.read_float()
             self._on_update_health()
         # plugin_message 等未知包忽略
+
+    # --- 玩家列表 / 延迟（Player Info Update，1.19.3+） ---------------------
+
+    def _handle_player_info(self, buf: PacketBuffer) -> None:
+        """解析 Player Info Update，维护每个玩家的名字与延迟。
+
+        字段按 action 位图的固定顺序出现（对应 MCC Protocol18.cs 行2130+）：
+        添加玩家 → 初始化聊天 → 游戏模式 → 列表可见 → 延迟 → 显示名
+        → 列表排序（1.21.2+）→ 帽子显示（1.21.4）。
+        """
+        actions = buf.read_byte()
+        count = buf.read_varint()
+        with self._players_lock:
+            for _ in range(count):
+                player_uuid = buf.read_uuid()
+                entry = self._players.setdefault(
+                    player_uuid, {"name": "", "ping": None, "listed": True})
+                if actions & 0x01:  # 添加玩家：名字 + 皮肤属性
+                    entry["name"] = buf.read_string()
+                    for _ in range(buf.read_varint()):
+                        buf.read_string()  # 属性名
+                        buf.read_string()  # 属性值
+                        if buf.read_bool():
+                            buf.read_string()  # 签名
+                if actions & 0x02:  # 初始化聊天：公钥/签名（忽略）
+                    if buf.read_bool():
+                        buf.read_bytes(16)  # 会话 UUID
+                        buf.read_long()     # 公钥过期时间
+                        buf.read_bytes(buf.read_varint())  # 公钥
+                        buf.read_bytes(buf.read_varint())  # 签名
+                if actions & 0x04:  # 游戏模式
+                    buf.read_varint()
+                if actions & 0x08:  # 是否显示在玩家列表
+                    entry["listed"] = buf.read_bool()
+                if actions & 0x10:  # 延迟（服务器测得的该玩家 ping）
+                    entry["ping"] = buf.read_varint()
+                if actions & 0x20:  # 显示名
+                    if buf.read_bool():
+                        _read_component(buf)
+                if self.protocol >= 769 and actions & 0x40:  # 列表排序（1.21.2+）
+                    buf.read_varint()
+                if self.protocol >= 769 and actions & 0x80:  # 帽子显示（1.21.4）
+                    buf.read_bool()
+
+    def _handle_player_info_remove(self, buf: PacketBuffer) -> None:
+        """Player Info Remove：从玩家列表移除若干 UUID。"""
+        count = buf.read_varint()
+        with self._players_lock:
+            for _ in range(count):
+                self._players.pop(buf.read_uuid(), None)
+
+    def get_player_pings(self) -> List[Dict[str, Any]]:
+        """返回玩家延迟快照：[{name, ping}]，仅含显示在列表中的玩家。
+
+        按延迟从低到高排序（未知延迟排最后），相同延迟按名字排序。
+        """
+        with self._players_lock:
+            items = [
+                {"name": entry["name"], "ping": entry["ping"]}
+                for entry in self._players.values()
+                if entry.get("name") and entry.get("listed", True)
+            ]
+        items.sort(key=lambda p: (
+            p["ping"] is None,
+            p["ping"] if p["ping"] is not None else 0,
+            p["name"].casefold(),
+        ))
+        return items
 
     # --- 死亡自动复活（MCC AutoRespawn） ------------------------------------
 

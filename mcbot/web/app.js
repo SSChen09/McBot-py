@@ -83,6 +83,8 @@ const state = {
   lines: ["", "", "", ""],
   currentLine: 1,
   pollBusy: false,
+  forcePing: false,
+  pingUpdatedAt: 0,
   replyDirty: false,
   lastTargetKey: "",
   keyDeadline: 0,
@@ -329,6 +331,7 @@ function updateStats(stats) {
   setLiveText("#ovPing", stats.latency != null ? `${stats.latency} ms` : "--");
   setLiveText("#ovTps", stats.tps != null ? Number(stats.tps).toFixed(1) : "--");
   setLiveText("#ovMspt", stats.mspt != null ? `${Math.round(stats.mspt)} ms` : "--");
+  updatePlayerPings(stats.player_pings);
   $("#heroOnline").textContent = String(stats.online || 0);
   $("#sidebarOnline").textContent = `在线 ${stats.online || 0} / ${stats.total || 0}`;
   $("#sidebarDot").className = "dot " + (stats.online > 0 ? "dot--on" : "dot--off");
@@ -341,6 +344,37 @@ function updateStats(stats) {
     : "未连接服务器 · 离线模式";
   $("#ovAddr").textContent = addr || "未设置服务器";
   $("#footerAddr").textContent = addr || "—";
+}
+
+function updatePlayerPings(summary) {
+  const box = $("#pingList");
+  if (!box) return;
+  const now = Date.now();
+  if (!state.forcePing && now - (state.pingUpdatedAt || 0) < 3000) return;
+  state.forcePing = false;
+  state.pingUpdatedAt = now;
+  const s = summary || {};
+  const top = s.max;
+  const low = s.min;
+  const summaryText = top && low && s.avg != null
+    ? `最高 ${top.name} ${top.ping} ms · 最低 ${low.name} ${low.ping} ms · 平均 ${Number(s.avg).toFixed(1)} ms`
+    : "最高 -- · 最低 -- · 平均 --";
+  setLiveText("#pingSummary", summaryText);
+  const players = Array.isArray(s.players) ? s.players : [];
+  const key = players.map((p) => `${p.name}:${p.ping}`).join("|");
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.innerHTML = "";
+  if (!players.length) {
+    box.textContent = "暂无在线玩家延迟数据";
+    return;
+  }
+  for (const p of players) {
+    const item = document.createElement("span");
+    item.className = "ping-item";
+    item.textContent = `${p.name} ${p.ping != null ? `${p.ping} ms` : "未知"}`;
+    box.appendChild(item);
+  }
 }
 
 /* ------------------------------------------------------------------ 渲染：服务器 */
@@ -816,8 +850,14 @@ function bind() {
   });
 
   $("#btnRefresh").addEventListener("click", async () => {
+    state.forcePing = true;
     await poll();
     toast("状态已刷新");
+  });
+
+  $("#btnPingRefresh").addEventListener("click", async () => {
+    state.forcePing = true;
+    await poll();
   });
 
   $("#btnRenew").addEventListener("click", renewKey);

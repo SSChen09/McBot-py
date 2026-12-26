@@ -83,6 +83,10 @@ python -m mcbot.gui --no-web                 # 只要桌面端，不启动 Web
 - **服务器性能**：桌面端总览状态栏与 Web 面板总览都会显示延迟、TPS 和
   MSPT（MSPT 按 `1000/TPS` 估算）。TPS 来自服务器 `UpdateTime` 世界时间
   增量，属于客户端估算，不读取服务端内部数据。
+- **玩家延迟面板**：桌面端总览页与 Web 面板总览都会显示服务器玩家列表里
+  全部在线玩家的 ping（按从低到高排序），并给出最高 ping 玩家、最低 ping
+  玩家与平均值（只统计已知延迟，数据来自服务器下发的 Player Info Update）。
+  面板每 3 秒自动刷新一次，也可以点面板上的「刷新」按钮立即刷新。
 - **检测更新 / 热更新**：桌面端「检测更新」页可从
   `https://github.com/SSChen09/McBot-py` 检查、下载并安装新版本；直连失败时
   自动改用 GitHub 代理加速站点。更新包会先备份当前源码，再覆盖到项目目录；
@@ -130,7 +134,7 @@ Web 面板必须登录才能查看和操作。支持两种密钥，二者同时�
 重新生成只会更换临时密钥，永久密钥不受影响；清除永久密钥会让用它登录的网页
 失效。两种密钥都保存在 `web_auth.json`（与 `config.json` 同级），该文件不要
 提交或外传。主人名单为空时，游戏内的 `get` / `xy` / `creat` / `listkey` /
-`info` / `help` 命令会被忽略，并私聊提示先
+`info` / `ping` / `help` 命令会被忽略，并私聊提示先
 配置主人名单。桌面端同启模式下只有一套账号，游戏内密钥命令由该进程处理；单独
 运行 Web 面板时则由 Web 进程处理（共用 `mcbot/keycmd.py`）。
 
@@ -190,15 +194,29 @@ Web 面板必须登录才能查看和操作。支持两种密钥，二者同时�
   客户端估算值；刚上线、还没收到时间包时会显示 `—`；
 - 与其它内置命令共用 2 秒冷却。
 
+#### 游戏内 ping 指令
+
+同样只对主人名单生效：
+
+- 私聊 `ping`：以一条私聊列出服务器玩家列表（Tab 列表）里所有玩家的延迟，
+  按延迟从低到高排序，形如 `喵～在线玩家延迟（2 人）：Alice 12ms；Bob 98ms。`；
+  尚未收到某玩家延迟时显示 `未知`；
+- 私聊 `ping <玩家>`：只查询该玩家（名字不区分大小写），不在列表中时私聊提示；
+- 延迟来自服务器下发的 Player Info Update 包（1.19.3+，服务器测得的该玩家
+  ping），不是机器人本地探测的结果；显示名不在 Tab 列表里的玩家不会出现；
+- 机器人刚上线、还没收到玩家列表时会提示稍后再试；与其它内置命令共用 2 秒冷却。
+- 桌面端总览页和 Web 面板总览也会同步展示全部在线玩家的 ping，以及最高、
+  最低和平均延迟，无需私聊查询。
+
 #### 游戏内帮助
 
 私聊 `help`（仅限主人名单）会用一条私聊列出全部内置命令：密钥命令、传送点与
-定点守护命令、`info`、`command` 与 `help` 本身，句子由客户端自动折行；命令可带前导 `/`，
+定点守护命令、`info`、`ping`、`command` 与 `help` 本身，句子由客户端自动折行；命令可带前导 `/`，
 与其它内置命令共用 2 秒冷却。
 
 #### 自定义回复文案
 
-机器人在游戏内说出去的话（`get`/`xy`/`creat`/`listkey`、`help`、`info`、`sethome`/`goto`/`delhome`/`listhome`、
+机器人在游戏内说出去的话（`get`/`xy`/`creat`/`listkey`、`help`、`info`、`ping`、`sethome`/`goto`/`delhome`/`listhome`、
 `guard`/`unguard`、`command` 回执）全部来自 [`mcbot/messages.py`](mcbot/messages.py) 的默认
 `TEXTS` 表，可以不用改代码、直接在界面里改：
 
@@ -271,8 +289,8 @@ McBot-py/
     ├── webauth.py       # Web 登录密钥的生成/校验/续约（含永久密钥）
     ├── webui.py         # Web 控制台后端（python -m mcbot.webui 可单独运行）
     ├── web_bridge.py    # 同启桥接：Web 请求 → 桌面端账号（Qt 线程投递）
-    ├── keycmd.py        # 游戏内 get/xy/creat/listkey/help/info 私聊命令（GUI/Web 共用）
-    ├── serverstats.py   # TPS/MSPT 估算、CPU/内存采样与 info 状态文案
+    ├── keycmd.py        # 游戏内 get/xy/creat/listkey/help/info/ping 私聊命令（GUI/Web 共用）
+    ├── serverstats.py   # TPS/MSPT 估算、CPU/内存采样、玩家延迟汇总与 info 状态文案
     ├── teleport.py      # 私聊 sethome/goto/delhome/listhome 流程（GUI/Web 共用）
     ├── chat_command.py  # 私聊 command 指令执行与回执转发（GUI/Web 共用）
     ├── messages.py      # 游戏内回复文案默认表（界面可下载/上传覆盖）

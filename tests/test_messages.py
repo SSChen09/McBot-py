@@ -32,6 +32,7 @@ SAMPLE = {
     "radius": 64.0,
     "distance": 12.0,
     "latency": "42ms",
+    "ping": "42ms",
     "tps": "19.8",
     "mspt": "51",
     "health": "20",

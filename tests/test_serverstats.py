@@ -66,5 +66,48 @@ class FormatInfoTest(unittest.TestCase):
         self.assertIn("—", text)
 
 
+class SummarizePlayerPingsTest(unittest.TestCase):
+    def test_summary_max_min_avg(self):
+        summary = serverstats.summarize_player_pings([
+            {"name": "Alice", "ping": 12},
+            {"name": "Bob", "ping": 98},
+            {"name": "Carol", "ping": 40},
+        ])
+        self.assertEqual(summary["count"], 3)
+        self.assertEqual(summary["known"], 3)
+        self.assertEqual(summary["max"], {"name": "Bob", "ping": 98})
+        self.assertEqual(summary["min"], {"name": "Alice", "ping": 12})
+        self.assertEqual(summary["avg"], 50.0)
+        self.assertEqual([p["name"] for p in summary["players"]],
+                         ["Alice", "Bob", "Carol"])
+
+    def test_unknown_ping_ignored_in_stats(self):
+        summary = serverstats.summarize_player_pings([
+            {"name": "Alice", "ping": 20},
+            {"name": "Bob", "ping": None},
+            {"name": "Carol", "ping": "30"},
+            {"name": "Dave", "ping": "oops"},
+        ])
+        self.assertEqual(summary["count"], 4)
+        self.assertEqual(summary["known"], 2)
+        self.assertEqual(summary["max"], {"name": "Carol", "ping": 30})
+        self.assertEqual(summary["min"], {"name": "Alice", "ping": 20})
+        self.assertEqual(summary["avg"], 25.0)
+        self.assertEqual([p["ping"] for p in summary["players"]],
+                         [20, None, 30, None])
+
+    def test_empty_or_all_unknown(self):
+        empty = serverstats.summarize_player_pings([])
+        self.assertEqual(empty["players"], [])
+        self.assertIsNone(empty["max"])
+        self.assertIsNone(empty["min"])
+        self.assertIsNone(empty["avg"])
+        unknown = serverstats.summarize_player_pings([{"name": "A", "ping": None}])
+        self.assertIsNone(unknown["max"])
+        self.assertIsNone(unknown["min"])
+        self.assertIsNone(unknown["avg"])
+        self.assertEqual(unknown["count"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-"""游戏内私聊内置命令（get / xy / creat / listkey / help / info）的共享逻辑。
+"""游戏内私聊内置命令（get / xy / creat / listkey / help / info / ping）的共享逻辑。
 
 桌面端与 Web 服务都可能持有在线账号，两边收到的私聊都要能处理，
 因此把解析、主人校验、冷却和回复文案集中在这里，避免行为不一致。
@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import time
-from typing import Callable, Dict, Iterable, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from . import messages, webauth
 
@@ -17,6 +17,7 @@ CREATE_ALIAS = "create"
 LISTKEY = "listkey"
 HELP = "help"
 INFO = "info"
+PING = "ping"
 COOLDOWN_SECONDS = 2.0
 
 
@@ -29,8 +30,8 @@ def is_master(sender: str, masters: Iterable[str]) -> bool:
 def parse_command(content: str) -> Optional[Tuple[str, str]]:
     """把私聊内容解析成内置命令，返回 (命令, 参数)；其它内容返回 None。
 
-    支持 get / creat / listkey / help / info（均可带前导 `/`）与 xy <密钥>；
-    creat 也接受 create 写法，多余参数会被忽略。
+    支持 get / creat / listkey / help / info（均可带前导 `/`）、xy <密钥>
+    与 ping [玩家]；creat 也接受 create 写法，其余命令的多余参数会被忽略。
     """
     text = (content or "").strip()
     if text.startswith("/"):
@@ -40,6 +41,9 @@ def parse_command(content: str) -> Optional[Tuple[str, str]]:
         return GET, ""
     if low.startswith(XY + " "):
         return XY, text[3:].strip()
+    if low == PING or low.startswith(PING + " "):
+        parts = text.split()
+        return PING, parts[1] if len(parts) > 1 else ""
     words = low.split()
     if words and words[0] in (CREAT, CREATE_ALIAS):
         return CREAT, ""
@@ -52,8 +56,18 @@ def parse_command(content: str) -> Optional[Tuple[str, str]]:
     return None
 
 
+def _ping_text(ping: Any) -> str:
+    """把服务器上报的延迟毫秒数格式化为文本，未知时显示“未知”。"""
+    if ping is None:
+        return "未知"
+    try:
+        return f"{int(ping)}ms"
+    except (TypeError, ValueError):
+        return str(ping)
+
+
 class KeyCommandHandler:
-    """处理游戏内 get/xy/creat/listkey/help，按发送者做冷却。"""
+    """处理游戏内 get/xy/creat/listkey/help/info/ping，按发送者做冷却。"""
 
     def __init__(self, cooldown: float = COOLDOWN_SECONDS) -> None:
         self.cooldown = cooldown
@@ -67,12 +81,14 @@ class KeyCommandHandler:
         reply: Callable[[str, str], None],
         log: Optional[Callable[[str], None]] = None,
         status_provider: Optional[Callable[[], str]] = None,
+        ping_provider: Optional[Callable[[], List[Dict[str, Any]]]] = None,
     ) -> bool:
         """返回是否消费了这条私聊。
 
         reply(text, log_text)：以私聊发送并记录日志。
         log(text)：仅本地日志（不会发到游戏）。
         status_provider()：info 指令的状态文本；为空时提示暂不可用。
+        ping_provider()：ping 指令的玩家延迟列表；为空时提示暂不可用。
         """
         parsed = parse_command(content)
         if parsed is None:
@@ -147,6 +163,50 @@ class KeyCommandHandler:
                       "状态查询失败提示已通过私聊发送")
                 return True
             reply(text, "运行状态已通过私聊发送")
+            return True
+
+        if kind == PING:
+            if ping_provider is None:
+                reply(messages.text("keycmd.ping_unavailable"),
+                      "玩家延迟不可用提示已通过私聊发送")
+                return True
+            try:
+                players = list(ping_provider() or [])
+            except Exception as exc:
+                if log:
+                    log(f"玩家延迟查询失败：{exc}")
+                reply(messages.text("keycmd.ping_unavailable"),
+                      "玩家延迟查询失败提示已通过私聊发送")
+                return True
+            if key:
+                target = key.strip()
+                found = next(
+                    (p for p in players
+                     if str(p.get("name", "")).casefold() == target.casefold()),
+                    None)
+                if found is None:
+                    reply(messages.text("keycmd.ping_player_missing", name=target),
+                          "玩家不在列表提示已通过私聊发送")
+                else:
+                    reply(messages.text(
+                        "keycmd.ping_player",
+                        name=found.get("name", target),
+                        ping=_ping_text(found.get("ping"))),
+                        "玩家延迟已通过私聊发送")
+                return True
+            if not players:
+                reply(messages.text("keycmd.ping_empty"),
+                      "无玩家延迟数据提示已通过私聊发送")
+                return True
+            items = [
+                messages.text("keycmd.ping_item",
+                              name=p.get("name", "?"),
+                              ping=_ping_text(p.get("ping")))
+                for p in players
+            ]
+            reply(messages.text("keycmd.ping_list", count=len(players),
+                                items="；".join(items)),
+                  f"玩家延迟列表（{len(players)} 人）已通过私聊发送")
             return True
 
         if kind == GET:
