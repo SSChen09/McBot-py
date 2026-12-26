@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from mcbot import webauth
 from mcbot import chat_text
+from mcbot.chatmerge import ChatMerger, format_chat_line
 from mcbot import serverstats
 from mcbot import messages as message_table
 from mcbot.auto_reply import AutoReplyEngine, parse_private_chat
@@ -136,6 +137,9 @@ class BotManager:
         self.key_commands = KeyCommandHandler()
         self.teleport = TeleportService()
         self.chat_commands = ChatCommandService()
+        self._chat_merger = ChatMerger(
+            on_flush=self._flush_chat_line,
+            schedule=self._schedule_chat_flush)
         self._load_config()
 
     # ---- 配置 ----
@@ -180,13 +184,35 @@ class BotManager:
     # ---- 日志 ----
 
     def _log(self, kind: str, text: str, account: str = "") -> None:
+        if kind == "chat" and account:
+            self._chat_merger.add(text, account)
+            return
+        self._commit_log(kind, text, account)
+
+    @staticmethod
+    def _schedule_chat_flush(delay: float, fn: Any) -> None:
+        timer = threading.Timer(delay, fn)
+        timer.daemon = True
+        timer.start()
+
+    def _online_count(self) -> int:
+        with self._lock:
+            return sum(1 for a in self._accounts if a.status == "在线")
+
+    def _flush_chat_line(self, text: str, accounts: List[str]) -> None:
+        show = format_chat_line(text, accounts, self._online_count())
+        self._commit_log("chat", text,
+                         accounts[0] if accounts else "", show)
+
+    def _commit_log(self, kind: str, text: str, account: str = "",
+                    show: Optional[str] = None) -> None:
         with self._lock:
             self._seq += 1
             item = {
                 "seq": self._seq,
                 "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "kind": kind,
-                "text": text,
+                "text": show if show is not None else text,
                 "account": account,
             }
             self._logs.append(item)

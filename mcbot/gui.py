@@ -70,6 +70,7 @@ from PySide6.QtWidgets import (
 
 from mcbot import __version__ as _APP_VERSION
 from mcbot import chat_text
+from mcbot.chatmerge import ChatMerger, format_chat_line
 from mcbot import serverstats
 from mcbot import updater as update_service
 from mcbot.client import McBotClient
@@ -447,6 +448,10 @@ class MainWindow(QWidget):
         self._status_tick = 0
         self._ping_updated_at = 0.0               # 玩家延迟卡片上次刷新时间
         self._ping_history: List[tuple] = []      # (monotonic 时间, 全服平均延迟)
+        self._chat_merger = ChatMerger(
+            on_flush=self._flush_chat_line,
+            schedule=lambda delay, fn: QTimer.singleShot(
+                int(delay * 1000), fn))
         self._net_prev: Optional[tuple] = None    # (monotonic 时间, rx, tx)
         self._net_down = 0.0                      # 下行 B/s
         self._net_up = 0.0                        # 上行 B/s
@@ -2004,10 +2009,39 @@ class MainWindow(QWidget):
             t in text for t in ("📩", "💬", "⚙️", "🔏"))
 
     def _on_log(self, kind: str, text: str, account: str = "") -> None:
+        if kind == "chat" and account:
+            self._write_chat_file(account, text)
+            self._chat_merger.add(text, account)
+            return
+        self._commit_log(kind, text, account)
+
+    def _flush_chat_line(self, text: str, accounts: List[str]) -> None:
+        """合并窗口到期：把多账号收到的相同聊天输出为一行。"""
+        account = accounts[0] if accounts else ""
+        show = format_chat_line(text, accounts, self._online_count())
+        self._commit_log("chat", text, account, show)
+
+    def _write_chat_file(self, account: str, text: str) -> None:
+        """每个账号独立聊天记录：logs/chats/<账号>.log。"""
+        ts = time.strftime('%Y-%m-%d %H:%M:%S')
+        try:
+            CHAT_DIR.mkdir(parents=True, exist_ok=True)
+            safe = "".join(c for c in account
+                           if c not in '\\/:*?"<>|').strip() or "unknown"
+            chat_file = CHAT_DIR / f"{safe}.log"
+            _rotate_log(chat_file)
+            with open(chat_file, "a", encoding="utf-8") as f:
+                f.write(f"{ts} {text}\n")
+        except OSError:
+            pass
+
+    def _commit_log(self, kind: str, text: str, account: str = "",
+                    show: Optional[str] = None) -> None:
         # 多账号（≥2 在线）时聊天按账号区分显示；单账号时原样显示
-        show = text
-        if kind == "chat" and account and self._online_count() >= 2:
-            show = f"[{account}] {text}"
+        if show is None:
+            show = text
+            if kind == "chat" and account and self._online_count() >= 2:
+                show = f"[{account}] {text}"
         ts = time.strftime('%Y-%m-%d %H:%M:%S')
         self._log_seq += 1
         self._log_lines.append((self._log_seq, kind, show, ts, account))
@@ -2020,15 +2054,6 @@ class MainWindow(QWidget):
             _rotate_log(LOG_FILE)
             with open(LOG_FILE, "a", encoding="utf-8") as f:
                 f.write(f"{ts} {show}\n")
-            # 每个账号独立聊天记录：logs/chats/<账号>.log
-            if kind == "chat" and account:
-                CHAT_DIR.mkdir(parents=True, exist_ok=True)
-                safe = "".join(c for c in account
-                               if c not in '\\/:*?"<>|').strip() or "unknown"
-                chat_file = CHAT_DIR / f"{safe}.log"
-                _rotate_log(chat_file)
-                with open(chat_file, "a", encoding="utf-8") as f:
-                    f.write(f"{ts} {text}\n")
         except OSError:
             pass
 
@@ -2904,6 +2929,8 @@ class MainWindow(QWidget):
         ][-400:]
         perf = (first_client.server_stats.snapshot()
                 if first_client is not None else {"tps": None, "mspt": None})
+        player_pings = serverstats.summarize_player_pings(
+            first_client.get_player_pings() if first_client is not None else [])
         return {
             "ok": True,
             "stats": {
@@ -2911,6 +2938,7 @@ class MainWindow(QWidget):
                 "addr": self.web_addr(), "seq": self._log_seq,
                 "latency": first_client.latency_ms if first_client else None,
                 "tps": perf.get("tps"), "mspt": perf.get("mspt"),
+                "player_pings": player_pings,
             },
             "accounts": accounts,
             "config": {
